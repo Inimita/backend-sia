@@ -85,10 +85,18 @@ export async function POST(request: NextRequest) {
       },
       { status: 201 }
     );
-  } catch {
-    return NextResponse.json(
-      { message: "Format request JSON tidak valid" },
-      { status: 400 }
-    );
-  }
+  } catch (error) {
+  console.error("POST KARYAWAN ERROR:", error);
+
+  return NextResponse.json(
+    {
+      message: "Terjadi kesalahan saat memproses request",
+      error:
+        error instanceof Error
+          ? error.message
+          : "Unknown error",
+    },
+    { status: 400 }
+  );
+}
 }
