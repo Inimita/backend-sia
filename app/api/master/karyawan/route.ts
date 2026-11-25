@@ -1,9 +1,18 @@
-
+import { requireAuthorization } from "@/lib/auth/authorize";
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 
 // GET semua karyawan
 export async function GET() {
+  const auth = await requireAuthorization(
+    "penggajian",
+    "employees:write"
+  );
+
+  if (!auth.authorized) {
+    return auth.response;
+  }
+
   const { data, error } = await supabaseAdmin
     .from("karyawan")
     .select("*")
@@ -27,6 +36,15 @@ export async function GET() {
 // POST tambah karyawan
 export async function POST(request: NextRequest) {
   try {
+    const auth = await requireAuthorization(
+    "penggajian",
+    "employees:write"
+  );
+
+  if (!auth.authorized) {
+    return auth.response;
+  }
+
     const body = await request.json();
 
     const {
@@ -50,7 +68,7 @@ export async function POST(request: NextRequest) {
         { status: 400 }
       );
     }
-
+    
     const { data, error } = await supabaseAdmin
       .from("karyawan")
       .insert({

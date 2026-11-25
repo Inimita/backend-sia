@@ -1,6 +1,8 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase/admin";
+import { requireAuthorization } from "@/lib/auth/authorize";
+
 
 type Context = {
   params: Promise<{ id: string }>;
@@ -11,7 +13,18 @@ export async function GET(
   request: NextRequest,
   { params }: Context
 ) {
+  const auth = await requireAuthorization(
+    "penggajian",
+    "employees:write"
+  );
+
+  if (!auth.authorized) {
+    return auth.response;
+  }
+
   const { id } = await params;
+
+  // Lanjutkan kode GET kamu seperti sebelumnya
 
   if (!/^[1-9]\d*$/.test(id)) {
     return NextResponse.json(
@@ -48,15 +61,19 @@ export async function PATCH(
   request: NextRequest,
   { params }: Context
 ) {
+  const auth = await requireAuthorization(
+    "penggajian",
+    "employees:write"
+  );
+
+  if (!auth.authorized) {
+    return auth.response;
+  }
+
   try {
     const { id } = await params;
 
-    if (!/^[1-9]\d*$/.test(id)) {
-      return NextResponse.json(
-        { message: "ID karyawan tidak valid" },
-        { status: 400 }
-      );
-    }
+    // Lanjutkan kode PATCH kamu seperti sebelumnya
 
     const body = await request.json();
 
@@ -125,7 +142,18 @@ export async function DELETE(
   request: NextRequest,
   { params }: Context
 ) {
+  const auth = await requireAuthorization(
+    "penggajian",
+    "employees:write"
+  );
+
+  if (!auth.authorized) {
+    return auth.response;
+  }
+
   const { id } = await params;
+
+  // Lanjutkan kode DELETE kamu seperti sebelumnya
 
   if (!/^[1-9]\d*$/.test(id)) {
     return NextResponse.json(

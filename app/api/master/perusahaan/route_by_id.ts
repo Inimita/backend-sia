@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase/admin";
+import { requireSystemAdmin } from "@/lib/auth/authorize";
 
 type Context = {
   params: Promise<{ id: string }>;
@@ -10,6 +11,11 @@ export async function GET(
   request: NextRequest,
   { params }: Context
 ) {
+    const auth = await requireSystemAdmin();
+
+  if (!auth.authorized) {
+    return auth.response;
+  }
   const { id } = await params;
 
   const { data, error } = await supabaseAdmin
@@ -40,6 +46,11 @@ export async function PATCH(
   request: NextRequest,
   { params }: Context
 ) {
+    const auth = await requireSystemAdmin();
+
+  if (!auth.authorized) {
+    return auth.response;
+  }
   const { id } = await params;
   const body = await request.json();
 
@@ -75,6 +86,11 @@ export async function DELETE(
   request: NextRequest,
   { params }: Context
 ) {
+    const auth = await requireSystemAdmin();
+
+  if (!auth.authorized) {
+    return auth.response;
+  }
   const { id } = await params;
 
   const { data, error } = await supabaseAdmin
