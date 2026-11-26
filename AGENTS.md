@@ -10,7 +10,7 @@
 
 ## 2. Batas Isolasi Folder (TIDAK BOLEH DILANGGAR)
 - **HANYA boleh membuat/mengubah file di:**
-  - `src/app/api/revenue/**`
+  - `app/api/revenue/**`
   - `src/server/revenue/**`
   - `supabase/migrations/01*.sql`
   - `docs/REVENUE_API.md`
