@@ -112,6 +112,13 @@ export function mapDatabaseError(dbError) {
         { taxId: ["NPWP / Tax ID sudah terdaftar."] },
       );
     }
+    if (combined.includes("so_number")) {
+      return conflictError(
+        "Nomor Sales Order sudah digunakan oleh dokumen lain.",
+        "DUPLICATE_SO_NUMBER",
+        { soNumber: ["Nomor Sales Order sudah terdaftar."] },
+      );
+    }
     return conflictError(
       "Data dengan identitas unik tersebut sudah terdaftar.",
       "DUPLICATE_RESOURCE",

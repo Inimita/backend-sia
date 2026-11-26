@@ -156,3 +156,185 @@ Selama pengembangan terisolasi sebelum modul Core disambungkan (migrasi `019`), 
       }
     }
     ```
+
+
+---
+
+## 4. Grup Endpoint: Sales Orders (`/api/revenue/sales-orders`)
+
+> **Catatan Mode Isolasi (`REVENUE_USE_CORE_STUBS="true"`):** Katalog inventori stub menyediakan produk default dengan `productId`: `1` (stok tersedia `500`), `2` (stok tersedia `250`), dan `3` (stok tersedia `85` dari `100` on-hand dikurangi `10` reserved & `5` held).
+
+### 4.1. `GET /api/revenue/sales-orders` — Daftar Sales Orders
+
+- **Required Duty (`pendapatan`):** salah satu dari `sales_orders:read`, `sales_orders:write`, `sales_orders:approve`, `credit:manage`, `dispatches:read`, atau `revenue:read`.
+- **Query Parameters:**
+  - `status` *(opsional)*: `DRAFT` | `PENDING_APPROVAL` | `CONFIRMED` | `PROCESSING` | `PARTIALLY_DELIVERED` | `DELIVERED` | `COMPLETED` | `CANCELLED`.
+  - `creditStatus` *(opsional)*: `NOT_REQUIRED` | `PENDING` | `APPROVED` | `REJECTED` | `ON_HOLD`.
+  - `customerId` *(opsional)*: ID customer bulat positif.
+  - `dateFrom` & `dateTo` *(opsional)*: filter rentang `soDate` (`YYYY-MM-DD`, wajib `dateTo >= dateFrom`).
+  - `search` *(opsional)*: pencarian `soNumber` atau `customerPoNumber`.
+  - `limit` *(opsional)*: `1..100` (default `20`).
+  - `cursor` *(opsional)*: token cursor halaman sebelumnya.
+- **Response `200 OK`:** `{ items: SalesOrderSummaryDto[], total, nextCursor }`.
+
+### 4.2. `GET /api/revenue/sales-orders/[soId]` — Detail Lengkap Sales Order
+
+- **Required Duty (`pendapatan`):** salah satu dari `sales_orders:read`, `sales_orders:write`, `sales_orders:approve`, `credit:manage`, `dispatches:read`, atau `revenue:read`.
+- **Path Param:** `soId` wajib string angka bulat positif (`^\d+$`, `>= 1`).
+- **Response `200 OK`:**
+  ```json
+  {
+    "soId": 1,
+    "soNumber": "SO-20261126-0001",
+    "customerId": 1,
+    "customer": {
+      "customerId": 1,
+      "customerCode": "CUST-0001",
+      "customerName": "PT Nusantara Jaya",
+      "customerStatus": "ACTIVE",
+      "creditLimit": 5000000000,
+      "paymentTermDays": 30
+    },
+    "createdBy": "11111111-1111-4111-8111-111111111111",
+    "soDate": "2026-11-26",
+    "orderChannel": "DIRECT",
+    "customerPoNumber": "PO-CUST-778",
+    "subtotal": 6000000000,
+    "discountAmount": 600000000,
+    "totalAmount": 5400000000,
+    "orderStatus": "PENDING_APPROVAL",
+    "creditStatus": "PENDING",
+    "version": 1,
+    "createdAt": "2026-11-26T02:00:00.000Z",
+    "updatedAt": "2026-11-26T02:00:00.000Z",
+    "items": [
+      {
+        "soDetailId": 1,
+        "soId": 1,
+        "productId": 1,
+        "quantity": 40,
+        "unitPrice": 150000000,
+        "lineTotal": 6000000000
+      }
+    ],
+    "discountAuthorization": {
+      "authId": 1,
+      "soId": 1,
+      "requestedDiscount": "10.00",
+      "businessReason": "Diskon kontrak volume kuartal IV",
+      "authorizedBy": null,
+      "authorizedAt": null,
+      "authStatus": "PENDING",
+      "version": 1
+    },
+    "stockChecks": [
+      {
+        "checkId": 1,
+        "soId": 1,
+        "productId": 1,
+        "qtySystem": 500,
+        "qtyPhysical": 500,
+        "qtyDifference": 0,
+        "availabilityResult": "AVAILABLE",
+        "checkedBy": "11111111-1111-4111-8111-111111111111",
+        "checkDatetime": "2026-11-26T02:00:00.000Z"
+      }
+    ],
+    "creditApproval": {
+      "approvalId": 1,
+      "soId": 1,
+      "creditExposure": 5400000000,
+      "remainingLimit": -400000000,
+      "decision": "PENDING",
+      "reviewedBy": null,
+      "reviewDatetime": null,
+      "notes": null,
+      "version": 1
+    }
+  }
+  ```
+
+### 4.3. `POST /api/revenue/sales-orders` — Buat Sales Order Baru
+
+- **Required Duty (`pendapatan`):** `sales_orders:write` (`OPERATIONS_STAFF`).
+- **Headers Wajib:** `Idempotency-Key` (`8..128` karakter). Pengiriman ulang dengan key dan payload identik akan mengembalikan response semula dengan header `X-Idempotent-Replayed: true`.
+- **Aturan Bisnis:**
+  - Customer wajib berstatus `ACTIVE` (`422 CUSTOMER_NOT_ACTIVE` bila tidak).
+  - Server menghitung seluruh `subtotal`, `discountAmount`, dan `totalAmount` menggunakan `money.bridge.js` (menolak field nominal total kiriman client).
+  - Jika `discountRate > 5.00%`, field `discountReason` (min. 5 karakter) wajib disertakan dan sistem membuat record `discount_authorizations` (`PENDING`).
+  - Jika proyeksi `Credit Exposure = Prior Exposure + totalAmount` melampaui `creditLimit` customer, sistem membuat record `credit_approvals` (`PENDING`) dan menetapkan `creditStatus = "PENDING"`.
+  - `orderStatus` awal bernilai `"PENDING_APPROVAL"` bila salah satu approval dibutuhkan, atau `"DRAFT"` bila tidak ada approval yang dibutuhkan.
+- **Request Body:**
+  ```json
+  {
+    "soNumber": "SO-20261126-0001",
+    "customerId": 1,
+    "soDate": "2026-11-26",
+    "orderChannel": "DIRECT",
+    "customerPoNumber": "PO-CUST-778",
+    "discountRate": "10.00",
+    "discountReason": "Diskon kontrak volume kuartal IV",
+    "items": [
+      {
+        "productId": 1,
+        "quantity": 40,
+        "unitPrice": 150000000
+      }
+    ]
+  }
+  ```
+- **Response `201 Created`:** Objek `SalesOrderDetailDto` lengkap.
+
+### 4.4. `POST /api/revenue/sales-orders/[soId]/discount-approval` — Otorisasi Diskon (> 5%)
+
+- **Required Duty (`pendapatan`):** `sales_orders:approve` (`MANAGER_APPROVER`).
+- **Headers Wajib:** `Idempotency-Key`.
+- **Invariant Keamanan & Status:**
+  - **Separation of Duties (`notCreator`):** Jika `actor.userId === so.createdBy`, ditolak **`403 SOD_VIOLATION`**.
+  - Wajib menyertakan `expectedVersion` yang cocok dengan `so.version` (`409 VERSION_CONFLICT` jika berbeda).
+  - `so.orderStatus` wajib masih `PENDING_APPROVAL` (`422 INVALID_ORDER_STATUS_FOR_APPROVAL` jika sudah `CANCELLED`, `DRAFT`, atau `CONFIRMED`).
+  - Jika `decision === "REJECTED"`, `orderStatus` otomatis berubah menjadi `"CANCELLED"`.
+- **Request Body:**
+  ```json
+  {
+    "expectedVersion": 1,
+    "decision": "APPROVED",
+    "notes": "Margin masih memenuhi batas kebijakan kuartal IV."
+  }
+  ```
+- **Response `200 OK`:** Objek `SalesOrderDetailDto` terbaru (`version` naik `+1`).
+
+### 4.5. `POST /api/revenue/sales-orders/[soId]/credit-approval` — Persetujuan Kredit
+
+- **Required Duty (`pendapatan`):** salah satu dari `sales_orders:approve` atau `credit:manage` (`MANAGER_APPROVER`).
+- **Headers Wajib:** `Idempotency-Key`.
+- **Invariant Keamanan & Status:**
+  - **Separation of Duties (`notCreator`):** Jika `actor.userId === so.createdBy`, ditolak **`403 SOD_VIOLATION`**.
+  - Wajib `expectedVersion` sesuai `so.version` (`409 VERSION_CONFLICT` bila tidak cocok).
+  - `so.orderStatus` wajib `PENDING_APPROVAL` (`422 INVALID_ORDER_STATUS_FOR_APPROVAL` bila sudah `CANCELLED` atau status lain).
+  - Jika `decision === "APPROVED"`, `creditStatus` menjadi `"APPROVED"`. Jika `"REJECTED"`, `creditStatus` menjadi `"REJECTED"` dan `orderStatus` menjadi `"CANCELLED"`.
+- **Request Body:**
+  ```json
+  {
+    "expectedVersion": 2,
+    "decision": "APPROVED",
+    "notes": "Disetujui berdasarkan histori pelunasan tepat waktu."
+  }
+  ```
+- **Response `200 OK`:** Objek `SalesOrderDetailDto` terbaru (`version` naik `+1`).
+
+### 4.6. `POST /api/revenue/sales-orders/[soId]/confirm` — Konfirmasi SO & Reservasi Stok
+
+- **Required Duty (`pendapatan`):** khusus `sales_orders:write` (`OPERATIONS_STAFF`).
+- **Headers Wajib:** `Idempotency-Key`.
+- **Aturan Bisnis:**
+  - `so.orderStatus` harus `DRAFT` atau `PENDING_APPROVAL`.
+  - Seluruh otorisasi diskon (jika ada) wajib sudah `APPROVED`, dan `creditStatus` wajib `APPROVED` atau `NOT_REQUIRED` (`422 DISCOUNT_APPROVAL_REQUIRED` / `422 CREDIT_APPROVAL_REQUIRED` jika belum).
+  - Melakukan reservasi stok secara atomik via `inventory.bridge.js` (`422 INSUFFICIENT_STOCK` jika stok tersedia tidak mencukupi) dan mengubah `orderStatus` menjadi `"CONFIRMED"`.
+- **Request Body:**
+  ```json
+  {
+    "expectedVersion": 3
+  }
+  ```
+- **Response `200 OK`:** Objek `SalesOrderDetailDto` berstatus `"CONFIRMED"` (`version` naik `+1`).
