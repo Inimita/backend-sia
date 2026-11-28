@@ -32,6 +32,7 @@ export async function deleteOrder(id: string) {
 // Workflow actions
 export async function reviewMaterials(id: string, planningNote: string) {
   const existing = await repository.findById(id);
+  console.log("EXISTING ORDER:", JSON.stringify(existing)); // tambah ini
   if (!existing) throw new Error("Production order tidak ditemukan");
   if (existing.status_order !== "Kekurangan bahan") {
     throw new Error("Order tidak dalam status kekurangan bahan");

@@ -9,6 +9,7 @@ export async function POST(request: NextRequest, { params }: Params) {
   try {
     const { id } = await params;
     const body = await request.json();
+    console.log("REVIEW - id:", id, "body:", body);
     const planningNote = body.planning_note ?? "";
     const data = await service.reviewMaterials(id, planningNote);
     return NextResponse.json(
@@ -16,6 +17,7 @@ export async function POST(request: NextRequest, { params }: Params) {
       { status: 200 }
     );
   } catch (error: unknown) {
+    console.error("REVIEW ERROR:", error);
     const message =
       error instanceof Error ? error.message : "Terjadi kesalahan";
     const status = message === "Production order tidak ditemukan" ? 404 : 400;
