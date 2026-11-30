@@ -1,0 +1,388 @@
+import * as repository from "./akuntansi.repository";
+
+import {
+  createAkunSchema,
+  createGrupAkunSchema,
+  createJurnalSchema,
+  jurnalIdSchema,
+  listJurnalQuerySchema,
+} from "./akuntansi.schema";
+
+import type {
+  BukuBesarInsert,
+  BukuPembantuInsert,
+  CreateAkunInput,
+  CreateGrupAkunInput,
+  CreateJurnalInput,
+  JurnalDetailInsert,
+  JurnalInsert,
+  ListJurnalOptions,
+} from "./akuntansi.types";
+
+const MAX_INTEGER_ID = 2147483647;
+const MAX_MONEY_CENTS = BigInt("999999999999999999");
+const ONE_HUNDRED = BigInt(100);
+const ZERO = BigInt(0);
+
+function requireActorId(actorId: number): number {
+  if (
+    !Number.isSafeInteger(actorId) ||
+    actorId <= 0 ||
+    actorId > MAX_INTEGER_ID
+  ) {
+    throw new Error("Identitas pengguna tidak valid");
+  }
+
+  return actorId;
+}
+
+function toCents(value: number | string): bigint {
+  const text = String(value);
+
+  if (!/^\d+(?:\.\d{1,2})?$/.test(text)) {
+    throw new Error("Format nilai uang tidak valid");
+  }
+
+  const [integerPart, decimalPart = ""] = text.split(".");
+
+  const result =
+    BigInt(integerPart) * ONE_HUNDRED +
+    BigInt(decimalPart.padEnd(2, "0"));
+
+  if (result > MAX_MONEY_CENTS) {
+    throw new Error("Nilai uang melebihi batas NUMERIC(18,2)");
+  }
+
+  return result;
+}
+
+function fromCents(value: bigint): string {
+  if (value < ZERO || value > MAX_MONEY_CENTS) {
+    throw new Error("Nilai uang melebihi batas NUMERIC(18,2)");
+  }
+
+  const integerPart = value / ONE_HUNDRED;
+  const decimalPart = String(value % ONE_HUNDRED).padStart(2, "0");
+
+  return `${integerPart.toString()}.${decimalPart}`;
+}
+
+function getTodayJakarta(): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Jakarta",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+
+  const values = Object.fromEntries(
+    parts.map((part) => [part.type, part.value]),
+  );
+
+  return `${values.year}-${values.month}-${values.day}`;
+}
+
+function getPeriod(date: string): string {
+  return date.slice(0, 7);
+}
+
+/**
+ * Membuat grup akun.
+ */
+export async function createGrupAkun(rawInput: unknown) {
+  const input = createGrupAkunSchema.parse(
+    rawInput,
+  ) as CreateGrupAkunInput;
+
+  return repository.createGrupAkun(input);
+}
+
+/**
+ * Mengambil seluruh grup akun.
+ */
+export async function listGrupAkun() {
+  return repository.listGrupAkun();
+}
+
+/**
+ * Membuat akun dalam bagan akun.
+ */
+export async function createAkun(rawInput: unknown) {
+  const input = createAkunSchema.parse(
+    rawInput,
+  ) as CreateAkunInput;
+
+  const group = await repository.findGrupAkunById(
+    input.grup_akun_id,
+  );
+
+  if (!group) {
+    throw new Error("Grup akun tidak ditemukan");
+  }
+
+  return repository.createAkun(input);
+}
+
+/**
+ * Mengambil seluruh akun.
+ */
+export async function listAkun() {
+  return repository.listAkun();
+}
+
+/**
+ * Membuat jurnal berstatus Draft.
+ *
+ * Detail jurnal disimpan setelah header berhasil dibuat.
+ * Jika penyimpanan detail gagal, header dihapus sebagai kompensasi.
+ */
+export async function createJurnal(
+  rawInput: unknown,
+  actorId: number,
+) {
+  const validatedActorId = requireActorId(actorId);
+
+  const input = createJurnalSchema.parse(
+    rawInput,
+  ) as CreateJurnalInput;
+
+  const accountIds = [
+    ...new Set(input.details.map((detail) => detail.akun_id)),
+  ];
+
+  const accounts = await repository.findAkunByIds(accountIds);
+
+  if (accounts.length !== accountIds.length) {
+    throw new Error("Satu atau lebih akun jurnal tidak ditemukan");
+  }
+
+  let totalDebit = ZERO;
+  let totalCredit = ZERO;
+
+  const detailRows: Omit<JurnalDetailInsert, "jurnal_id">[] =
+    input.details.map((detail) => {
+      const debit = toCents(detail.debit);
+      const credit = toCents(detail.kredit);
+
+      if (debit > ZERO && credit > ZERO) {
+        throw new Error(
+          "Satu detail jurnal tidak boleh memiliki debit dan kredit sekaligus",
+        );
+      }
+
+      if (debit === ZERO && credit === ZERO) {
+        throw new Error(
+          "Setiap detail jurnal harus memiliki debit atau kredit",
+        );
+      }
+
+      totalDebit += debit;
+      totalCredit += credit;
+
+      return {
+        akun_id: detail.akun_id,
+        debit: fromCents(debit),
+        kredit: fromCents(credit),
+      };
+    });
+
+  if (totalDebit !== totalCredit) {
+    throw new Error(
+      "Jurnal tidak seimbang: total debit harus sama dengan total kredit",
+    );
+  }
+
+  if (
+    totalDebit > MAX_MONEY_CENTS ||
+    totalCredit > MAX_MONEY_CENTS
+  ) {
+    throw new Error("Total jurnal melebihi batas NUMERIC(18,2)");
+  }
+
+  const header: Omit<
+    JurnalInsert,
+    "no_jurnal"
+  > = {
+    tanggal_jurnal: input.tanggal_jurnal,
+    deskripsi: input.deskripsi,
+    jenis_sumber: input.jenis_sumber,
+    sumber_id: input.sumber_id,
+    status: "Draft",
+    dibuat_oleh: validatedActorId,
+    diposting_oleh: null,
+    tanggal_posting: null,
+  };
+
+  const created = await repository.createJurnal(header);
+
+  try {
+    await repository.createJurnalDetails(
+      detailRows.map((detail) => ({
+        ...detail,
+        jurnal_id: created.jurnal_id,
+      })),
+    );
+  } catch (error) {
+    try {
+      await repository.deleteJurnal(created.jurnal_id);
+    } catch {
+      throw new Error(
+        `Jurnal ${created.jurnal_id} telah dibuat, tetapi penyimpanan detail dan pembersihan header gagal. Periksa data jurnal sebelum mengulangi proses.`,
+      );
+    }
+
+    throw error;
+  }
+
+  return getJurnalById(created.jurnal_id);
+}
+
+/**
+ * Mengambil daftar jurnal.
+ */
+export async function listJurnal(rawQuery: unknown = {}) {
+  const options = listJurnalQuerySchema.parse(rawQuery);
+
+  return repository.findAllJurnal(
+    options as ListJurnalOptions,
+  );
+}
+
+/**
+ * Mengambil detail jurnal.
+ */
+export async function getJurnalById(rawId: unknown) {
+  const id = jurnalIdSchema.parse(rawId);
+
+  const jurnal = await repository.findJurnalById(id);
+
+  if (!jurnal) {
+    throw new Error("Jurnal tidak ditemukan");
+  }
+
+  const [details, bukuPembantu] = await Promise.all([
+    repository.findJurnalDetails(id),
+    repository.findBukuPembantuByJurnal(id),
+  ]);
+
+  return {
+    ...jurnal,
+    details,
+    buku_pembantu: bukuPembantu,
+  };
+}
+
+/**
+ * Memposting jurnal.
+ *
+ * Jurnal hanya dapat diposting jika:
+ * - Masih berstatus Draft.
+ * - Memiliki minimal dua detail.
+ * - Total debit sama dengan total kredit.
+ * - Semua akun masih tersedia.
+ *
+ * Buku besar dibuat berdasarkan setiap detail jurnal.
+ */
+export async function postJurnal(
+  rawId: unknown,
+  actorId: number,
+) {
+  const validatedActorId = requireActorId(actorId);
+  const jurnalId = jurnalIdSchema.parse(rawId);
+
+  const jurnal = await repository.findJurnalById(jurnalId);
+
+  if (!jurnal) {
+    throw new Error("Jurnal tidak ditemukan");
+  }
+
+  if (jurnal.status !== "Draft") {
+    throw new Error("Hanya jurnal Draft yang dapat diposting");
+  }
+
+  const details = await repository.findJurnalDetails(jurnalId);
+
+  if (details.length < 2) {
+    throw new Error("Jurnal harus memiliki minimal dua detail");
+  }
+
+  const accountIds = [
+    ...new Set(details.map((detail) => detail.akun_id)),
+  ];
+
+  const accounts = await repository.findAkunByIds(accountIds);
+
+  if (accounts.length !== accountIds.length) {
+    throw new Error("Terdapat akun jurnal yang sudah tidak tersedia");
+  }
+
+  let totalDebit = ZERO;
+  let totalCredit = ZERO;
+
+  for (const detail of details) {
+    const debit = toCents(detail.debit ?? "0");
+    const credit = toCents(detail.kredit ?? "0");
+
+    if (debit > ZERO && credit > ZERO) {
+      throw new Error(
+        `Detail jurnal ${detail.jurnal_detail_id} memiliki debit dan kredit sekaligus`,
+      );
+    }
+
+    if (debit === ZERO && credit === ZERO) {
+      throw new Error(
+        `Detail jurnal ${detail.jurnal_detail_id} tidak memiliki nilai`,
+      );
+    }
+
+    totalDebit += debit;
+    totalCredit += credit;
+  }
+
+  if (totalDebit !== totalCredit) {
+    throw new Error(
+      "Jurnal tidak seimbang dan tidak dapat diposting",
+    );
+  }
+
+  const postingDate = getTodayJakarta();
+  const period = getPeriod(jurnal.tanggal_jurnal ?? postingDate);
+
+  const bukuBesarRows: BukuBesarInsert[] = details.map((detail) => ({
+    akun_id: detail.akun_id,
+    jurnal_detail_id: detail.jurnal_detail_id,
+    periode: period,
+    debit: fromCents(toCents(detail.debit ?? "0")),
+    kredit: fromCents(toCents(detail.kredit ?? "0")),
+    saldo: fromCents(
+      toCents(detail.debit ?? "0") -
+      toCents(detail.kredit ?? "0"),
+    ),
+  }));
+
+  await repository.createBukuBesar(bukuBesarRows);
+
+  const posted = await repository.markJurnalPosted(
+    jurnalId,
+    validatedActorId,
+    postingDate,
+  );
+
+  if (!posted) {
+    try {
+      await repository.deleteBukuBesarByDetailIds(
+        details.map((detail) => detail.jurnal_detail_id),
+      );
+    } catch {
+      throw new Error(
+        "Jurnal gagal diposting dan penghapusan data buku besar juga gagal. Periksa data sebelum mencoba kembali.",
+      );
+    }
+
+    throw new Error(
+      "Jurnal tidak berhasil diposting karena statusnya telah berubah",
+    );
+  }
+
+  return getJurnalById(jurnalId);
+}
