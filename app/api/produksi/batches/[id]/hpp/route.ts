@@ -1,0 +1,23 @@
+import { NextRequest, NextResponse } from "next/server";
+import * as service from "@/modules/produksi/batches/batches.service";
+
+type Params = { params: Promise<{ id: string }> };
+
+// PATCH /api/produksi/batches/[id]/hpp
+// Body: { controller_note: string }
+export async function PATCH(request: NextRequest, { params }: Params) {
+  try {
+    const { id } = await params;
+    const body = await request.json();
+    const data = await service.reviewHpp(Number(id), body);
+    return NextResponse.json(
+      { message: "HPP berhasil ditinjau dan diverifikasi", data },
+      { status: 200 }
+    );
+  } catch (error: unknown) {
+    const message =
+      error instanceof Error ? error.message : "Terjadi kesalahan";
+    const status = message === "Batch tidak ditemukan" ? 404 : 400;
+    return NextResponse.json({ message }, { status });
+  }
+}
