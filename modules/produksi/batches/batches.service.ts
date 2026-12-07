@@ -1,3 +1,4 @@
+
 import * as repository from "./batches.repository";
 import {
   createBatchSchema,
@@ -33,22 +34,31 @@ export async function deleteBatch(id: number) {
 export async function recordHasil(id: number, input: unknown) {
   const validated = recordHasilSchema.parse(input);
   const existing = await repository.findById(id);
-  if (!existing) throw new Error("Batch tidak ditemukan");
+
+  if (!existing) {
+    throw new Error("Batch tidak ditemukan");
+  }
+
   if (existing.status_mutu !== "Dalam Proses") {
     throw new Error("Batch tidak dalam status Dalam Proses");
   }
 
-  // Update status batch
-  const updated = await repository.update(id, {
-    status_mutu: "Menunggu QC",
-  });
+  const updated = await repository.updateProductionResult(
+    id,
+    validated.actual_qty,
+  );
 
-  // Catat QC awal
+  const processNote = [
+    validated.process_note ?? "Proses UHT & pengemasan selesai.",
+    `Hasil produksi baik: ${validated.actual_qty}`,
+    `Jumlah reject: ${validated.reject_qty}`,
+  ].join(" | ");
+
   await repository.createQc({
     id_batch: id,
     jenis_pemeriksaan: "Hasil Produksi",
     tanggal_pemeriksaan: new Date().toISOString().split("T")[0],
-    hasil: validated.process_note ?? "Proses UHT & pengemasan selesai.",
+    hasil: processNote,
     status: "Menunggu QC",
   });
 
@@ -58,49 +68,80 @@ export async function recordHasil(id: number, input: unknown) {
 export async function processQc(id: number, input: unknown) {
   const validated = qcActionSchema.parse(input);
   const existing = await repository.findById(id);
-  if (!existing) throw new Error("Batch tidak ditemukan");
+
+  if (!existing) {
+    throw new Error("Batch tidak ditemukan");
+  }
+
   if (existing.status_mutu !== "Menunggu QC") {
     throw new Error("Batch tidak dalam status Menunggu QC");
   }
 
-  if (validated.action === "rilis") {
-    await repository.update(id, { status_mutu: "Dirilis QC" });
-    await repository.updateQcStatus(id, "Dirilis QC");
-    return repository.findById(id);
-  } else {
-    if (!validated.hold_reason) {
-      throw new Error("Alasan penahanan wajib diisi");
+  // LANGKAH 1: Tinjau hasil uji QC.
+  if (validated.action === "review") {
+    const qcNote = validated.qc_note?.trim();
+
+    if (!qcNote) {
+      throw new Error("Catatan hasil tinjauan QC wajib diisi");
     }
-    await repository.update(id, { status_mutu: "Ditahan" });
-    await repository.createQc({
-      id_batch: id,
-      jenis_pemeriksaan: "QC Hold",
-      tanggal_pemeriksaan: new Date().toISOString().split("T")[0],
-      hasil: validated.hold_reason,
-      status: "Ditahan",
-    });
+
+    await repository.updateQcReview(id, qcNote);
+
     return repository.findById(id);
   }
+
+  // LANGKAH 2A: Rilis batch oleh QC.
+  if (validated.action === "rilis") {
+    await repository.update(id, {
+      status_mutu: "Dirilis QC",
+    });
+
+    await repository.updateQcStatus(id, "Dirilis QC");
+
+    return repository.findById(id);
+  }
+
+  // LANGKAH 2B: Tahan batch oleh QC.
+  if (!validated.hold_reason?.trim()) {
+    throw new Error("Alasan penahanan wajib diisi");
+  }
+
+  await repository.update(id, {
+    status_mutu: "Ditahan",
+  });
+
+  await repository.createQc({
+    id_batch: id,
+    jenis_pemeriksaan: "QC Hold",
+    tanggal_pemeriksaan: new Date().toISOString().split("T")[0],
+    hasil: validated.hold_reason.trim(),
+    status: "Ditahan",
+  });
+
+  return repository.findById(id);
 }
 
 export async function confirmStorage(id: number, input: unknown) {
   const validated = storageConfirmSchema.parse(input);
   const existing = await repository.findById(id);
-  if (!existing) throw new Error("Batch tidak ditemukan");
-  
-  console.log("STATUS MUTU:", existing.status_mutu); // baris baru ini
-  
+
+  if (!existing) {
+    throw new Error("Batch tidak ditemukan");
+  }
+
   if (existing.status_mutu !== "Dirilis QC") {
     throw new Error("Batch belum dirilis QC");
   }
+
   await repository.upsertStorage({
     id_batch: id,
     lokasi_rak: validated.asrs_location,
     tanggal_simpan: new Date().toISOString().split("T")[0],
   });
 
-  // Update persediaan barang jadi
-  await repository.update(id, { status_mutu: "Dirilis QC" });
+  await repository.update(id, {
+    status_mutu: "Dirilis QC",
+  });
 
   return repository.findById(id);
 }
@@ -108,7 +149,10 @@ export async function confirmStorage(id: number, input: unknown) {
 export async function reviewHpp(id: number, input: unknown) {
   const validated = hppReviewSchema.parse(input);
   const existing = await repository.findById(id);
-  if (!existing) throw new Error("Batch tidak ditemukan");
+
+  if (!existing) {
+    throw new Error("Batch tidak ditemukan");
+  }
 
   const biayaArr = Array.isArray(existing.biaya_produksi)
     ? existing.biaya_produksi
@@ -116,20 +160,24 @@ export async function reviewHpp(id: number, input: unknown) {
       ? [existing.biaya_produksi]
       : [];
 
-  console.log("BIAYA:", JSON.stringify(biayaArr));
-
-  if (biayaArr.length === 0) throw new Error("Data biaya produksi belum ada");
+  if (biayaArr.length === 0) {
+    throw new Error("Data biaya produksi belum ada");
+  }
 
   const biayaRecord = biayaArr[0];
+
   const total =
     (biayaRecord.biaya_bahan_baku ?? 0) +
     (biayaRecord.biaya_tkl ?? 0) +
     (biayaRecord.biaya_bop ?? 0);
 
-  const qty =
-    (existing.actual_quantity as number | null) ??
-    (existing.target_quantity as number | null) ??
-    1;
+  const qty = existing.actual_quantity;
+
+  if (!qty || qty <= 0) {
+    throw new Error(
+      "Jumlah hasil produksi batch belum dicatat. Catat hasil produksi terlebih dahulu.",
+    );
+  }
 
   const hppPerUnit = Math.round(total / qty);
 
@@ -148,6 +196,7 @@ export async function reviewHpp(id: number, input: unknown) {
 
   return {
     ...existing,
+    actual_quantity: qty,
     hpp_per_unit: hppPerUnit,
     total_biaya_produksi: total,
     controller_note: validated.controller_note,

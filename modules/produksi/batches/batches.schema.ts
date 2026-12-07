@@ -1,3 +1,4 @@
+
 import { z } from "zod";
 
 export const createBatchSchema = z.object({
@@ -18,7 +19,7 @@ export const recordHasilSchema = z.object({
 });
 
 export const qcActionSchema = z.object({
-  action: z.enum(["rilis", "tahan"]),
+  action: z.enum(["review", "rilis", "tahan"]),
   qc_note: z.string().optional(),
   hold_reason: z.string().optional(),
 });
