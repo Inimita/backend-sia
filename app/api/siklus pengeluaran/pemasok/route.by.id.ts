@@ -6,7 +6,7 @@ import {
   getPemasokById,
   PemasokNotFoundError,
   updatePemasok,
-} from "@/modules/master/perusahaan/siklus-pengeluaran/pemasok/pemasok.service";
+} from "@/modules/siklus-pengeluaran/pemasok/pemasok.service";
 
 type Context = {
   params: Promise<{
