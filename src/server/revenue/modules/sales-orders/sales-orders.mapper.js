@@ -103,18 +103,22 @@ export function mapCreditApprovalRowToDto(row) {
 
 /**
  * Memetakan baris `public.sales_orders` ke ringkasan item list API.
+ * Menyertakan `customerName` dan `createdByUserId` di level atas untuk kebutuhan UI `PendapatanView`.
  * @param {Record<string, any>} row
  */
 export function mapSalesOrderSummaryRowToDto(row) {
-  const embeddedCustomer = Array.isArray(row.customers)
+  const embeddedCustomerRaw = Array.isArray(row.customers)
     ? row.customers[0]
     : row.customers;
+  const embeddedCustomer = mapEmbeddedCustomerSummary(embeddedCustomerRaw);
 
   return {
     soId: Number(row.so_id),
     soNumber: row.so_number,
     customerId: Number(row.customer_id),
-    customer: mapEmbeddedCustomerSummary(embeddedCustomer),
+    customerName: embeddedCustomer?.customerName ?? null,
+    customer: embeddedCustomer,
+    createdByUserId: row.created_by,
     createdBy: row.created_by,
     soDate: row.so_date,
     orderChannel: row.order_channel,
@@ -150,9 +154,13 @@ export function mapSalesOrderAggregateToDto({
   creditApprovalRow,
 }) {
   const base = mapSalesOrderSummaryRowToDto(headerRow);
+  const resolvedCustomer =
+    mapEmbeddedCustomerSummary(customerRow) ?? base.customer;
+
   return {
     ...base,
-    customer: mapEmbeddedCustomerSummary(customerRow) ?? base.customer,
+    customerName: resolvedCustomer?.customerName ?? base.customerName ?? null,
+    customer: resolvedCustomer,
     items: (itemRows ?? []).map(mapSalesOrderItemRowToDto),
     discountAuthorization: mapDiscountAuthRowToDto(discountAuthRow),
     stockChecks: (stockCheckRows ?? []).map(mapStockCheckRowToDto),

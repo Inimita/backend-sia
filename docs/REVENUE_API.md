@@ -1,10 +1,10 @@
 # Dokumentasi API Siklus Pendapatan (`pendapatan`)
 
-Dokumen ini menjadi referensi kontrak integrasi Frontend <-> Backend untuk seluruh endpoint pada `/api/revenue/**`.
+Dokumen ini menjadi referensi kontrak integrasi Frontend (`PendapatanView`, `CustomersDrawer`) <-> Backend untuk seluruh endpoint pada `/api/revenue/**`.
 
 ---
 
-## 1. Konvensi Umum
+## 1. Konvensi Umum & CORS
 
 - **Cycle ID:** `pendapatan`
 - **Nominal Uang:** Seluruh nominal uang pada request dan response JSON menggunakan **IDR minor units** berupa **integer** (`100 = Rp1`).
@@ -13,6 +13,11 @@ Dokumen ini menjadi referensi kontrak integrasi Frontend <-> Backend untuk selur
   - Timestamp (`createdAt`, `updatedAt`, dll.) dikirim dalam format **UTC ISO-8601** (`2026-11-25T01:00:00.000Z`).
   - Tanggal bisnis (`soDate`, `dueDate`, dll.) dikirim dalam format **`YYYY-MM-DD`** (kalender `Asia/Jakarta`).
 - **Optimistic Locking:** Semua endpoint mutasi update/action wajib menyertakan `expectedVersion` (integer `>= 1`). Ketidakcocokan versi dengan database menghasilkan HTTP `409 VERSION_CONFLICT`.
+- **CORS Terisolasi (`REVENUE_ALLOWED_ORIGINS`):**
+  - Konfigurasi daftar origin yang diizinkan melalui env `REVENUE_ALLOWED_ORIGINS` (dipisahkan koma).
+  - Pada lingkungan non-production, jika `REVENUE_ALLOWED_ORIGINS` kosong, fallback otomatis ke:
+    `http://localhost:3000,http://localhost:3001,https://ultrajaya.vercel.app`
+  - Seluruh route mengekspor handler preflight `OPTIONS` (`204 No Content`) dan menempelkan header CORS (`Access-Control-Allow-Origin` dinamis + `Vary: Origin`, `Access-Control-Allow-Methods`, `Access-Control-Allow-Headers`, `Access-Control-Expose-Headers: X-Idempotent-Replayed`) baik pada response sukses `2xx`, replay idempotency, maupun error `4xx/5xx`.
 - **Format Standar List (`200 OK`):**
   ```json
   {
@@ -32,25 +37,41 @@ Dokumen ini menjadi referensi kontrak integrasi Frontend <-> Backend untuk selur
 
 ---
 
-## 2. Autentikasi Mode Isolasi (`REVENUE_USE_CORE_STUBS="true"`)
+## 2. Katalog 9 Duty Resmi & Autentikasi Mode Isolasi
 
-Selama pengembangan terisolasi sebelum modul Core disambungkan (migrasi `019`), kirimkan identitas actor melalui **HTTP Request Headers** (identitas di dalam body request selalu diabaikan):
+### 2.1. Pemetaan Role -> Duty (`DUTY_CATALOG`)
+
+| Duty Code | Eligible Roles | Cakupan Aksi |
+| :--- | :--- | :--- |
+| `cycle:read` | `OPERATIONS_STAFF`, `FINANCE_STAFF`, `MANAGER_APPROVER` | Seluruh endpoint pembacaan `GET` (list & detail) |
+| `sales_orders:write` | `OPERATIONS_STAFF` | Registrasi/edit profil customer & pembuatan Sales Order |
+| `stock:verify` | `OPERATIONS_STAFF` | Verifikasi stok & konfirmasi/reservasi Sales Order |
+| `dispatches:write` | `OPERATIONS_STAFF` | Pengiriman / Delivery Order (Sesi 3) |
+| `sales_orders:approve` | `FINANCE_STAFF`, `MANAGER_APPROVER` | Aktivasi/update kredit & status customer, otorisasi kredit & diskon (wajib `notCreator`) |
+| `customer_invoices:write` | `FINANCE_STAFF` | Penerbitan invoice pelanggan (Sesi 4) |
+| `receipts_incoming:write` | `FINANCE_STAFF` | Pencatatan & alokasi penerimaan kas (Sesi 4) |
+| `reconciliation:write` | `FINANCE_STAFF` | Persiapan rekonsiliasi bank/AR (Sesi 5) |
+| `aging:approve` | `MANAGER_APPROVER` | Persetujuan aging / write-off / rekonsiliasi (Sesi 5) |
+
+> `SYSTEM_ADMIN` dan `HR_PAYROLL_STAFF` tidak memiliki business duty pada siklus `pendapatan` dan selalu ditolak `403` pada endpoint bisnis.
+
+### 2.2. Header Mode Isolasi (`REVENUE_USE_CORE_STUBS="true"`)
 
 | Header | Wajib | Contoh Nilai | Keterangan |
 | :--- | :---: | :--- | :--- |
 | `x-dev-user-id` | Ya | `11111111-1111-4111-8111-111111111111` | UUID v4 pengguna aktif |
-| `x-dev-role` | Ya | `OPERATIONS_STAFF` \| `FINANCE_STAFF` \| `MANAGER_APPROVER` | Salah satu dari 5 role resmi (`SYSTEM_ADMIN` selalu ditolak untuk aksi bisnis) |
+| `x-dev-role` | Ya | `OPERATIONS_STAFF` \| `FINANCE_STAFF` \| `MANAGER_APPROVER` | Salah satu dari 5 role resmi |
 | `x-dev-active` | Tidak | `true` (default) / `false` | Simulasi status keaktifan akun |
 | `x-dev-cycles` | Tidak | `pendapatan` (default) | Daftar siklus aktif dipisahkan koma |
-| `x-dev-duties` | Tidak | `customers:read,customers:write` | Override subset duty (tetap dibatasi matriks resmi role) |
+| `x-dev-duties` | Tidak | `cycle:read,sales_orders:write` | Override subset duty (tetap dibatasi matriks resmi role) |
 
 ---
 
 ## 3. Grup Endpoint: Customers (`/api/revenue/customers`)
 
-### 3.1. `GET /api/revenue/customers` — Daftar Customer
+### 3.1. `GET /api/revenue/customers` — Daftar Customer (+ `activeExposure`)
 
-- **Required Duty (`pendapatan`):** salah satu dari `customers:read`, `revenue:read`, `receivables:read`, atau `credit:manage`.
+- **Required Duty (`pendapatan`):** `cycle:read`.
 - **Query Parameters:**
   - `search` *(opsional)*: pencarian `customerCode` atau `customerName` (case-insensitive).
   - `status` *(opsional)*: `ACTIVE` | `INACTIVE` | `SUSPENDED`.
@@ -58,6 +79,7 @@ Selama pengembangan terisolasi sebelum modul Core disambungkan (migrasi `019`), 
   - `region` *(opsional)*: filter wilayah.
   - `limit` *(opsional)*: `1..100` (default `20`).
   - `cursor` *(opsional)*: token `nextCursor` dari halaman sebelumnya.
+- **Catatan `activeExposure`:** Dihitung secara batch tanpa N+1 query menggunakan rumus kanonik `max(0, Outstanding AR + Unbilled Released SO - Unallocated Validated Receipts)` dalam IDR minor units.
 - **Response `200 OK`:**
   ```json
   {
@@ -73,6 +95,7 @@ Selama pengembangan terisolasi sebelum modul Core disambungkan (migrasi `019`), 
         "region": "JABODETABEK",
         "paymentTermDays": 30,
         "creditLimit": 5000000000,
+        "activeExposure": 5400000000,
         "customerStatus": "ACTIVE",
         "version": 2,
         "createdAt": "2026-11-25T01:00:00.000Z",
@@ -86,8 +109,8 @@ Selama pengembangan terisolasi sebelum modul Core disambungkan (migrasi `019`), 
 
 ### 3.2. `POST /api/revenue/customers` — Registrasi Customer Baru
 
-- **Required Duty (`pendapatan`):** `customers:write` (`OPERATIONS_STAFF`).
-- **Aturan Tambahan Kredit:** Default `paymentTermDays = 0`, `creditLimit = 0`, dan `customerStatus = "ACTIVE"`. Apabila payload menyertakan `creditLimit > 0`, `paymentTermDays > 0`, atau `customerStatus !== "ACTIVE"` sementara actor tidak memegang duty `credit:manage`, request ditolak dengan **`403 DUTY_FORBIDDEN`**.
+- **Required Duty (`pendapatan`):** `sales_orders:write` (`OPERATIONS_STAFF`).
+- **Aturan Tambahan Kredit:** Default `paymentTermDays = 0`, `creditLimit = 0`, `activeExposure = 0`, dan `customerStatus = "ACTIVE"`. Apabila payload menyertakan `creditLimit > 0`, `paymentTermDays > 0`, atau `customerStatus !== "ACTIVE"` sementara actor tidak memegang duty `sales_orders:approve`, request ditolak dengan **`403 DUTY_FORBIDDEN`**.
 - **Request Body:**
   ```json
   {
@@ -100,25 +123,20 @@ Selama pengembangan terisolasi sebelum modul Core disambungkan (migrasi `019`), 
     "region": "JABODETABEK"
   }
   ```
-- **Response `201 Created`:** Objek `CustomerDto` baru dengan `version: 1`, `creditLimit: 0`, `paymentTermDays: 0`.
-- **Contoh Error:**
-  - `403 DUTY_FORBIDDEN` — non-manager mencoba mengatur `creditLimit > 0` saat registrasi.
-  - `409 DUPLICATE_CUSTOMER_CODE` / `DUPLICATE_TAX_ID` — `customerCode` atau `taxId` sudah digunakan.
-  - `422 VALIDATION_ERROR` — field wajib kosong atau tipe tidak sesuai.
+- **Response `201 Created`:** Objek `CustomerDto` baru (`version: 1`, `creditLimit: 0`, `activeExposure: 0`).
 
 ### 3.3. `GET /api/revenue/customers/[customerId]` — Detail Customer
 
-- **Required Duty (`pendapatan`):** salah satu dari `customers:read`, `revenue:read`, `receivables:read`, atau `credit:manage`.
+- **Required Duty (`pendapatan`):** `cycle:read`.
 - **Path Param:** `customerId` wajib string bilangan bulat positif (`^\d+$`, `>= 1`).
-- **Response `200 OK`:** Objek `CustomerDto`.
-- **Contoh Error:** `422 VALIDATION_ERROR` (jika `customerId` bukan angka positif), `404 CUSTOMER_NOT_FOUND`.
+- **Response `200 OK`:** Objek `CustomerDto` lengkap beserta `activeExposure`.
 
 ### 3.4. `PATCH /api/revenue/customers/[customerId]` — Update Profil & Pengaturan Kredit Customer
 
 - **Required Duty (`pendapatan`):**
-  - Mengubah field profil (`customerName`, `billingAddress`, `shippingAddress`, `taxId`, `customerType`, `region`) wajib memegang **`customers:write`**.
-  - Mengubah field kebijakan kredit (`creditLimit`, `paymentTermDays`, `customerStatus`) wajib memegang **`credit:manage`** (`MANAGER_APPROVER`).
-- **Request Body (Contoh Aktivasi Kredit oleh `MANAGER_APPROVER`):**
+  - Mengubah field profil (`customerName`, `billingAddress`, `shippingAddress`, `taxId`, `customerType`, `region`) wajib memegang **`sales_orders:write`**.
+  - Mengubah field kebijakan kredit/status (`creditLimit`, `paymentTermDays`, `customerStatus`) wajib memegang **`sales_orders:approve`** (`FINANCE_STAFF` / `MANAGER_APPROVER`).
+- **Request Body (Contoh Aktivasi Kredit oleh `FINANCE_STAFF` / `MANAGER_APPROVER`):**
   ```json
   {
     "expectedVersion": 1,
@@ -128,35 +146,6 @@ Selama pengembangan terisolasi sebelum modul Core disambungkan (migrasi `019`), 
   }
   ```
 - **Response `200 OK`:** Objek `CustomerDto` terbaru dengan `version` bertambah `+1`.
-- **Contoh Error:**
-  - `403 DUTY_FORBIDDEN`:
-    ```json
-    {
-      "code": "DUTY_FORBIDDEN",
-      "message": "Perubahan creditLimit, paymentTermDays, atau customerStatus membutuhkan duty \"credit:manage\" pada siklus pendapatan.",
-      "fieldErrors": {}
-    }
-    ```
-  - `409 VERSION_CONFLICT`:
-    ```json
-    {
-      "code": "VERSION_CONFLICT",
-      "message": "Konflik versi pada Customer #1: expectedVersion=1, versi saat ini=2.",
-      "fieldErrors": {}
-    }
-    ```
-  - `422 VALIDATION_ERROR`:
-    ```json
-    {
-      "code": "VALIDATION_ERROR",
-      "message": "Validasi input gagal.",
-      "fieldErrors": {
-        "expectedVersion": ["expectedVersion minimal bernilai 1."],
-        "creditLimit": ["creditLimit minimal bernilai 0."]
-      }
-    }
-    ```
-
 
 ---
 
@@ -166,7 +155,7 @@ Selama pengembangan terisolasi sebelum modul Core disambungkan (migrasi `019`), 
 
 ### 4.1. `GET /api/revenue/sales-orders` — Daftar Sales Orders
 
-- **Required Duty (`pendapatan`):** salah satu dari `sales_orders:read`, `sales_orders:write`, `sales_orders:approve`, `credit:manage`, `dispatches:read`, atau `revenue:read`.
+- **Required Duty (`pendapatan`):** `cycle:read`.
 - **Query Parameters:**
   - `status` *(opsional)*: `DRAFT` | `PENDING_APPROVAL` | `CONFIRMED` | `PROCESSING` | `PARTIALLY_DELIVERED` | `DELIVERED` | `COMPLETED` | `CANCELLED`.
   - `creditStatus` *(opsional)*: `NOT_REQUIRED` | `PENDING` | `APPROVED` | `REJECTED` | `ON_HOLD`.
@@ -175,11 +164,12 @@ Selama pengembangan terisolasi sebelum modul Core disambungkan (migrasi `019`), 
   - `search` *(opsional)*: pencarian `soNumber` atau `customerPoNumber`.
   - `limit` *(opsional)*: `1..100` (default `20`).
   - `cursor` *(opsional)*: token cursor halaman sebelumnya.
+- **Field UI:** Setiap item menyertakan `customerName` dan `createdByUserId` (selain `customer` dan `createdBy`).
 - **Response `200 OK`:** `{ items: SalesOrderSummaryDto[], total, nextCursor }`.
 
 ### 4.2. `GET /api/revenue/sales-orders/[soId]` — Detail Lengkap Sales Order
 
-- **Required Duty (`pendapatan`):** salah satu dari `sales_orders:read`, `sales_orders:write`, `sales_orders:approve`, `credit:manage`, `dispatches:read`, atau `revenue:read`.
+- **Required Duty (`pendapatan`):** `cycle:read`.
 - **Path Param:** `soId` wajib string angka bulat positif (`^\d+$`, `>= 1`).
 - **Response `200 OK`:**
   ```json
@@ -187,6 +177,7 @@ Selama pengembangan terisolasi sebelum modul Core disambungkan (migrasi `019`), 
     "soId": 1,
     "soNumber": "SO-20261126-0001",
     "customerId": 1,
+    "customerName": "PT Nusantara Jaya",
     "customer": {
       "customerId": 1,
       "customerCode": "CUST-0001",
@@ -195,6 +186,7 @@ Selama pengembangan terisolasi sebelum modul Core disambungkan (migrasi `019`), 
       "creditLimit": 5000000000,
       "paymentTermDays": 30
     },
+    "createdByUserId": "11111111-1111-4111-8111-111111111111",
     "createdBy": "11111111-1111-4111-8111-111111111111",
     "soDate": "2026-11-26",
     "orderChannel": "DIRECT",
@@ -257,84 +249,21 @@ Selama pengembangan terisolasi sebelum modul Core disambungkan (migrasi `019`), 
 ### 4.3. `POST /api/revenue/sales-orders` — Buat Sales Order Baru
 
 - **Required Duty (`pendapatan`):** `sales_orders:write` (`OPERATIONS_STAFF`).
-- **Headers Wajib:** `Idempotency-Key` (`8..128` karakter). Pengiriman ulang dengan key dan payload identik akan mengembalikan response semula dengan header `X-Idempotent-Replayed: true`.
-- **Aturan Bisnis:**
-  - Customer wajib berstatus `ACTIVE` (`422 CUSTOMER_NOT_ACTIVE` bila tidak).
-  - Server menghitung seluruh `subtotal`, `discountAmount`, dan `totalAmount` menggunakan `money.bridge.js` (menolak field nominal total kiriman client).
-  - Jika `discountRate > 5.00%`, field `discountReason` (min. 5 karakter) wajib disertakan dan sistem membuat record `discount_authorizations` (`PENDING`).
-  - Jika proyeksi `Credit Exposure = Prior Exposure + totalAmount` melampaui `creditLimit` customer, sistem membuat record `credit_approvals` (`PENDING`) dan menetapkan `creditStatus = "PENDING"`.
-  - `orderStatus` awal bernilai `"PENDING_APPROVAL"` bila salah satu approval dibutuhkan, atau `"DRAFT"` bila tidak ada approval yang dibutuhkan.
-- **Request Body:**
-  ```json
-  {
-    "soNumber": "SO-20261126-0001",
-    "customerId": 1,
-    "soDate": "2026-11-26",
-    "orderChannel": "DIRECT",
-    "customerPoNumber": "PO-CUST-778",
-    "discountRate": "10.00",
-    "discountReason": "Diskon kontrak volume kuartal IV",
-    "items": [
-      {
-        "productId": 1,
-        "quantity": 40,
-        "unitPrice": 150000000
-      }
-    ]
-  }
-  ```
-- **Response `201 Created`:** Objek `SalesOrderDetailDto` lengkap.
+- **Headers Wajib:** `Idempotency-Key` (`8..128` karakter).
 
 ### 4.4. `POST /api/revenue/sales-orders/[soId]/discount-approval` — Otorisasi Diskon (> 5%)
 
-- **Required Duty (`pendapatan`):** `sales_orders:approve` (`MANAGER_APPROVER`).
+- **Required Duty (`pendapatan`):** `sales_orders:approve` (`FINANCE_STAFF` atau `MANAGER_APPROVER`).
 - **Headers Wajib:** `Idempotency-Key`.
-- **Invariant Keamanan & Status:**
-  - **Separation of Duties (`notCreator`):** Jika `actor.userId === so.createdBy`, ditolak **`403 SOD_VIOLATION`**.
-  - Wajib menyertakan `expectedVersion` yang cocok dengan `so.version` (`409 VERSION_CONFLICT` jika berbeda).
-  - `so.orderStatus` wajib masih `PENDING_APPROVAL` (`422 INVALID_ORDER_STATUS_FOR_APPROVAL` jika sudah `CANCELLED`, `DRAFT`, atau `CONFIRMED`).
-  - Jika `decision === "REJECTED"`, `orderStatus` otomatis berubah menjadi `"CANCELLED"`.
-- **Request Body:**
-  ```json
-  {
-    "expectedVersion": 1,
-    "decision": "APPROVED",
-    "notes": "Margin masih memenuhi batas kebijakan kuartal IV."
-  }
-  ```
-- **Response `200 OK`:** Objek `SalesOrderDetailDto` terbaru (`version` naik `+1`).
+- **Invariant:** `assertNotCreator` (`403 SOD_VIOLATION` jika `actor.userId === createdByUserId`), `expectedVersion` (`409 VERSION_CONFLICT`), dan status wajib `PENDING_APPROVAL` (`422`).
 
 ### 4.5. `POST /api/revenue/sales-orders/[soId]/credit-approval` — Persetujuan Kredit
 
-- **Required Duty (`pendapatan`):** salah satu dari `sales_orders:approve` atau `credit:manage` (`MANAGER_APPROVER`).
+- **Required Duty (`pendapatan`):** `sales_orders:approve` (`FINANCE_STAFF` atau `MANAGER_APPROVER`).
 - **Headers Wajib:** `Idempotency-Key`.
-- **Invariant Keamanan & Status:**
-  - **Separation of Duties (`notCreator`):** Jika `actor.userId === so.createdBy`, ditolak **`403 SOD_VIOLATION`**.
-  - Wajib `expectedVersion` sesuai `so.version` (`409 VERSION_CONFLICT` bila tidak cocok).
-  - `so.orderStatus` wajib `PENDING_APPROVAL` (`422 INVALID_ORDER_STATUS_FOR_APPROVAL` bila sudah `CANCELLED` atau status lain).
-  - Jika `decision === "APPROVED"`, `creditStatus` menjadi `"APPROVED"`. Jika `"REJECTED"`, `creditStatus` menjadi `"REJECTED"` dan `orderStatus` menjadi `"CANCELLED"`.
-- **Request Body:**
-  ```json
-  {
-    "expectedVersion": 2,
-    "decision": "APPROVED",
-    "notes": "Disetujui berdasarkan histori pelunasan tepat waktu."
-  }
-  ```
-- **Response `200 OK`:** Objek `SalesOrderDetailDto` terbaru (`version` naik `+1`).
+- **Invariant:** `assertNotCreator` (`403 SOD_VIOLATION` jika `actor.userId === createdByUserId`), `expectedVersion` (`409 VERSION_CONFLICT`), dan status wajib `PENDING_APPROVAL` (`422`).
 
 ### 4.6. `POST /api/revenue/sales-orders/[soId]/confirm` — Konfirmasi SO & Reservasi Stok
 
-- **Required Duty (`pendapatan`):** khusus `sales_orders:write` (`OPERATIONS_STAFF`).
+- **Required Duty (`pendapatan`):** `stock:verify` atau `sales_orders:write` (khusus `OPERATIONS_STAFF`).
 - **Headers Wajib:** `Idempotency-Key`.
-- **Aturan Bisnis:**
-  - `so.orderStatus` harus `DRAFT` atau `PENDING_APPROVAL`.
-  - Seluruh otorisasi diskon (jika ada) wajib sudah `APPROVED`, dan `creditStatus` wajib `APPROVED` atau `NOT_REQUIRED` (`422 DISCOUNT_APPROVAL_REQUIRED` / `422 CREDIT_APPROVAL_REQUIRED` jika belum).
-  - Melakukan reservasi stok secara atomik via `inventory.bridge.js` (`422 INSUFFICIENT_STOCK` jika stok tersedia tidak mencukupi) dan mengubah `orderStatus` menjadi `"CONFIRMED"`.
-- **Request Body:**
-  ```json
-  {
-    "expectedVersion": 3
-  }
-  ```
-- **Response `200 OK`:** Objek `SalesOrderDetailDto` berstatus `"CONFIRMED"` (`version` naik `+1`).

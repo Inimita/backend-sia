@@ -11,8 +11,9 @@ import { toUtcIsoTimestamp } from "../../lib/dates.js";
 /**
  * Mengonversi baris tabel `public.customers` menjadi objek DTO JSON untuk response API.
  * @param {Record<string, any>} row
+ * @param {number} [activeExposureMinor]
  */
-export function mapCustomerRowToDto(row) {
+export function mapCustomerRowToDto(row, activeExposureMinor = 0) {
   return {
     customerId: Number(row.customer_id),
     customerCode: row.customer_code,
@@ -24,6 +25,9 @@ export function mapCustomerRowToDto(row) {
     region: row.region,
     paymentTermDays: Number(row.payment_term_days),
     creditLimit: numericStringToMinor(row.credit_limit, "creditLimit"),
+    activeExposure: Number.isSafeInteger(activeExposureMinor)
+      ? activeExposureMinor
+      : 0,
     customerStatus: row.customer_status,
     version: Number(row.version),
     createdAt: toUtcIsoTimestamp(row.created_at),
