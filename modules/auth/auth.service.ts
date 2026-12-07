@@ -11,7 +11,13 @@ export async function loginService(body: unknown) {
 
   // 2. Cari akun di public.users
   const user = await repository.findUserByIdentifier(identifier);
-
+console.log("LOGIN DEBUG:", {
+  found: !!user,
+  username: user?.username,
+  email: user?.email,
+  is_active: user?.is_active,
+  auth_user_id: user?.auth_user_id,
+});
   if (!user || !user.is_active) {
     throw new Error(user ? "ACCOUNT_INACTIVE" : "INVALID_CREDENTIALS");
   }
@@ -29,7 +35,11 @@ export async function loginService(body: unknown) {
     email: user.email,
     password,
   });
-
+console.log("SUPABASE AUTH DEBUG:", {
+  hasUser: !!data.user,
+  authUserId: data.user?.id,
+  error: error?.message,
+});
   if (error || !data.user) {
     throw new Error("INVALID_CREDENTIALS");
   }

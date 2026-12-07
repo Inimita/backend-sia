@@ -4,7 +4,7 @@ import { ZodError } from "zod";
 import {
   createPemasok,
   getAllPemasok,
-} from "@/modules/master/perusahaan/siklus-pengeluaran/pemasok/pemasok.service";
+} from "@/modules/siklus-pengeluaran/pemasok/pemasok.service";
 
 /**
  * Membentuk response error API.
