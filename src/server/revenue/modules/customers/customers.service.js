@@ -1,7 +1,7 @@
 /**
  * Business Service — Modul Customers (`pendapatan`)
- * Menegakkan pemisahan duty `customers:write` vs `credit:manage`,
- * optimistic locking `expectedVersion`, konversi minor units, serta pencatatan audit log.
+ * Menegakkan pemisahan duty `sales_orders:write` (profil) vs `sales_orders:approve` (kredit/status),
+ * perhitungan batch `activeExposure` (tanpa N+1 query), optimistic locking `expectedVersion`, dan audit log.
  */
 
 import { appendAuditLog } from "../../core-bridge/audit.bridge.js";
@@ -16,6 +16,10 @@ import {
   validateBigIntPathParam,
   validateWithSchema,
 } from "../../lib/validation.js";
+import {
+  computeBatchCustomerExposure,
+  computeSingleCustomerExposure,
+} from "./credit-exposure.js";
 import {
   buildCustomerInsertRow,
   buildCustomerUpdatePatch,
@@ -36,7 +40,7 @@ import {
 } from "./customers.schema.js";
 
 /**
- * Mengambil daftar customer dengan filter & cursor pagination.
+ * Mengambil daftar customer dengan filter, cursor pagination, & `activeExposure` secara batch (anti N+1).
  * @param {URLSearchParams} searchParams
  */
 export async function listCustomers(searchParams) {
@@ -67,20 +71,30 @@ export async function listCustomers(searchParams) {
     (row) => row.customer_id,
   );
 
+  const exposureMap = await computeBatchCustomerExposure(
+    pageRows.map((row) => row.customer_id),
+  );
+
   return {
-    items: pageRows.map(mapCustomerRowToDto),
+    items: pageRows.map((row) => {
+      const exposure = exposureMap.get(String(row.customer_id));
+      return mapCustomerRowToDto(row, exposure?.activeExposureMinor ?? 0);
+    }),
     total,
     nextCursor,
   };
 }
 
 /**
- * Mengambil detail satu customer berdasarkan path param `customerId`.
+ * Mengambil detail satu customer beserta `activeExposure` berdasarkan path param `customerId`.
  * @param {unknown} rawCustomerId
  */
 export async function getCustomerDetail(rawCustomerId) {
   const customerId = validateBigIntPathParam(rawCustomerId, "customerId");
-  const row = await findCustomerById(customerId);
+  const [row, exposure] = await Promise.all([
+    findCustomerById(customerId),
+    computeSingleCustomerExposure(customerId),
+  ]);
 
   if (!row) {
     throw notFoundError(
@@ -89,14 +103,14 @@ export async function getCustomerDetail(rawCustomerId) {
     );
   }
 
-  return mapCustomerRowToDto(row);
+  return mapCustomerRowToDto(row, exposure.activeExposureMinor);
 }
 
 /**
  * Membuat master customer baru (`POST /api/revenue/customers`).
- * - Registrasi profil standar membutuhkan `customers:write` (default `creditLimit = 0`, `paymentTermDays = 0`).
+ * - Registrasi profil standar membutuhkan `sales_orders:write` (default `creditLimit = 0`, `paymentTermDays = 0`).
  * - Jika request langsung menetapkan `creditLimit > 0`, `paymentTermDays > 0`, atau `customerStatus !== "ACTIVE"`,
- *   actor WAJIB memiliki duty `credit:manage` (jika tidak -> 403 DUTY_FORBIDDEN).
+ *   actor WAJIB memiliki duty `sales_orders:approve` (jika tidak -> 403 DUTY_FORBIDDEN).
  *
  * @param {unknown} rawBody
  * @param {{ userId: string, role: string, active: boolean, cycles: readonly string[], duties: readonly string[] }} actor
@@ -109,16 +123,19 @@ export async function createCustomer(rawBody, actor) {
     (input.paymentTermDays !== undefined && input.paymentTermDays > 0) ||
     (input.customerStatus !== undefined && input.customerStatus !== "ACTIVE");
 
-  if (setsInitialCreditPolicy && !hasDuty(actor, REVENUE_DUTIES.CREDIT_MANAGE)) {
+  if (
+    setsInitialCreditPolicy &&
+    !hasDuty(actor, REVENUE_DUTIES.SALES_ORDERS_APPROVE)
+  ) {
     throw forbiddenError(
-      "Pengaturan creditLimit > 0, paymentTermDays > 0, atau status kredit non-standar hanya diizinkan bagi pemegang duty \"credit:manage\".",
+      "Pengaturan creditLimit > 0, paymentTermDays > 0, atau status kredit non-standar hanya diizinkan bagi pemegang duty \"sales_orders:approve\".",
       "DUTY_FORBIDDEN",
     );
   }
 
   const insertRow = buildCustomerInsertRow(input);
   const createdRow = await insertCustomerRow(insertRow);
-  const createdDto = mapCustomerRowToDto(createdRow);
+  const createdDto = mapCustomerRowToDto(createdRow, 0);
 
   await appendAuditLog({
     actor,
@@ -134,9 +151,8 @@ export async function createCustomer(rawBody, actor) {
 
 /**
  * Memperbarui profil dan/atau kebijakan kredit customer (`PATCH /api/revenue/customers/[customerId]`).
- * - Validasi ketat `customerId` sebagai positive integer string (`^\d+$`) sebelum menyentuh Postgres BIGINT.
- * - Field profil umum membutuhkan `customers:write`.
- * - Field kredit (`creditLimit`, `paymentTermDays`, `customerStatus`) membutuhkan `credit:manage`.
+ * - Field profil umum membutuhkan `sales_orders:write`.
+ * - Field kredit (`creditLimit`, `paymentTermDays`, `customerStatus`) membutuhkan `sales_orders:approve`.
  * - Optimistic locking wajib melalui `expectedVersion` (`409 VERSION_CONFLICT` jika tidak cocok).
  *
  * @param {unknown} rawCustomerId
@@ -154,21 +170,25 @@ export async function updateCustomer(rawCustomerId, rawBody, actor) {
     (key) => patchInput[key] !== undefined,
   );
 
-  if (modifiesProfile && !hasDuty(actor, REVENUE_DUTIES.CUSTOMERS_WRITE)) {
+  if (modifiesProfile && !hasDuty(actor, REVENUE_DUTIES.SALES_ORDERS_WRITE)) {
     throw forbiddenError(
-      "Perubahan data profil customer membutuhkan duty \"customers:write\" pada siklus pendapatan.",
+      "Perubahan data profil customer membutuhkan duty \"sales_orders:write\" pada siklus pendapatan.",
       "DUTY_FORBIDDEN",
     );
   }
 
-  if (modifiesCredit && !hasDuty(actor, REVENUE_DUTIES.CREDIT_MANAGE)) {
+  if (modifiesCredit && !hasDuty(actor, REVENUE_DUTIES.SALES_ORDERS_APPROVE)) {
     throw forbiddenError(
-      "Perubahan creditLimit, paymentTermDays, atau customerStatus membutuhkan duty \"credit:manage\" pada siklus pendapatan.",
+      "Perubahan creditLimit, paymentTermDays, atau customerStatus membutuhkan duty \"sales_orders:approve\" pada siklus pendapatan.",
       "DUTY_FORBIDDEN",
     );
   }
 
-  const existingRow = await findCustomerById(customerId);
+  const [existingRow, exposure] = await Promise.all([
+    findCustomerById(customerId),
+    computeSingleCustomerExposure(customerId),
+  ]);
+
   if (!existingRow) {
     throw notFoundError(
       `Customer dengan ID ${customerId} tidak ditemukan.`,
@@ -197,8 +217,14 @@ export async function updateCustomer(rawCustomerId, rawBody, actor) {
     );
   }
 
-  const beforeDto = mapCustomerRowToDto(existingRow);
-  const afterDto = mapCustomerRowToDto(updatedRow);
+  const beforeDto = mapCustomerRowToDto(
+    existingRow,
+    exposure.activeExposureMinor,
+  );
+  const afterDto = mapCustomerRowToDto(
+    updatedRow,
+    exposure.activeExposureMinor,
+  );
 
   const auditAction =
     modifiesCredit && modifiesProfile
