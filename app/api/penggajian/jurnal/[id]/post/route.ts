@@ -1,0 +1,23 @@
+import { NextRequest, NextResponse } from "next/server";
+import * as jurnalService from "@/modules/penggajian/jurnal/jurnal.service";
+
+export async function PATCH(
+  _req: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  try {
+    const { id } = await context.params;
+    const jurnalId = Number(id);
+    if (Number.isNaN(jurnalId)) {
+      return NextResponse.json({ error: "ID jurnal tidak valid" }, { status: 400 });
+    }
+
+    const data = await jurnalService.postJurnal(jurnalId);
+    return NextResponse.json({ data }, { status: 200 });
+  } catch (err: any) {
+    return NextResponse.json(
+      { error: err.message || "Gagal memposting jurnal" },
+      { status: 400 }
+    );
+  }
+}
