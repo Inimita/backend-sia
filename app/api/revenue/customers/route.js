@@ -1,7 +1,8 @@
 /**
  * Route Handler: `/api/revenue/customers`
- * - GET  : Daftar customer terpaginasi (`{ items, total, nextCursor }`)
- * - POST : Registrasi master customer baru
+ * - OPTIONS : Preflight CORS (`204 No Content`)
+ * - GET     : Daftar customer terpaginasi (`{ items, total, nextCursor }`) + `activeExposure` (`cycle:read`)
+ * - POST    : Registrasi master customer baru (`sales_orders:write`)
  */
 
 import {
@@ -9,6 +10,7 @@ import {
   withRevenueAuth,
 } from "../../../../src/server/revenue/core-bridge/auth.bridge.js";
 import {
+  handleCorsPreflight,
   jsonResponse,
   listResponse,
   parseJsonBody,
@@ -18,14 +20,13 @@ import {
   listCustomers,
 } from "../../../../src/server/revenue/modules/customers/customers.service.js";
 
+export function OPTIONS(request) {
+  return handleCorsPreflight(request);
+}
+
 export const GET = withRevenueAuth(
   {
-    anyOfDuties: [
-      REVENUE_DUTIES.CUSTOMERS_READ,
-      REVENUE_DUTIES.REVENUE_READ,
-      REVENUE_DUTIES.RECEIVABLES_READ,
-      REVENUE_DUTIES.CREDIT_MANAGE,
-    ],
+    duty: REVENUE_DUTIES.CYCLE_READ,
   },
   async (request) => {
     const { searchParams } = new URL(request.url);
@@ -36,7 +37,7 @@ export const GET = withRevenueAuth(
 
 export const POST = withRevenueAuth(
   {
-    duty: REVENUE_DUTIES.CUSTOMERS_WRITE,
+    duty: REVENUE_DUTIES.SALES_ORDERS_WRITE,
   },
   async (request, { actor }) => {
     const body = await parseJsonBody(request);

@@ -318,3 +318,20 @@ export const confirmSalesOrderBodySchema = z.strictObject(
   },
   { error: "Payload konfirmasi Sales Order tidak valid atau memuat field asing." },
 );
+
+export const verifySalesOrderStockBodySchema = z.strictObject(
+  {
+    warehouseId: z
+      .union([
+        positiveEntityIdSchema("warehouseId"),
+        z
+          .string({ error: "warehouseId harus berupa angka atau kode gudang." })
+          .trim()
+          .min(1, { error: "warehouseId tidak boleh kosong." })
+          .max(50, { error: "warehouseId maksimal 50 karakter." }),
+      ])
+      .optional(),
+    notes: optionalApprovalNotesSchema,
+  },
+  { error: "Payload verifikasi stok tidak valid atau memuat field asing." },
+);
