@@ -19,7 +19,6 @@ export interface CreatePembayaranInput {
   tanggal_pembayaran?: string | null;
   rekening_bank: string;
   referensi_pembayaran?: string | null;
-  diotorisasi_oleh?: number | null;
   berkas_bukti?: string | null;
   allocations: PembayaranAllocationInput[];
 }
