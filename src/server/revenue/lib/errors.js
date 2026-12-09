@@ -19,6 +19,14 @@ export class RevenueError extends Error {
   }
 }
 
+export function badRequestError(
+  message = "Permintaan tidak valid.",
+  code = "BAD_REQUEST",
+  fieldErrors = {},
+) {
+  return new RevenueError({ status: 400, code, message, fieldErrors });
+}
+
 export function unauthenticatedError(
   message = "Sesi tidak valid atau belum terautentikasi.",
   code = "UNAUTHENTICATED",
@@ -117,6 +125,20 @@ export function mapDatabaseError(dbError) {
         "Nomor Sales Order sudah digunakan oleh dokumen lain.",
         "DUPLICATE_SO_NUMBER",
         { soNumber: ["Nomor Sales Order sudah terdaftar."] },
+      );
+    }
+    if (combined.includes("do_number")) {
+      return conflictError(
+        "Nomor Delivery Order sudah digunakan oleh dokumen lain.",
+        "DUPLICATE_DO_NUMBER",
+        { doNumber: ["Nomor Delivery Order sudah terdaftar."] },
+      );
+    }
+    if (combined.includes("carrier_code")) {
+      return conflictError(
+        "Kode Carrier sudah terdaftar.",
+        "DUPLICATE_CARRIER_CODE",
+        { carrierCode: ["Kode Carrier sudah digunakan."] },
       );
     }
     return conflictError(

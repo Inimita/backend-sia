@@ -43,17 +43,17 @@ Dokumen ini menjadi referensi kontrak integrasi Frontend (`PendapatanView`, `Cus
 
 | Duty Code | Eligible Roles | Cakupan Aksi |
 | :--- | :--- | :--- |
-| `cycle:read` | `OPERATIONS_STAFF`, `FINANCE_STAFF`, `MANAGER_APPROVER` | Seluruh endpoint pembacaan `GET` (list & detail) |
+| `cycle:read` | `OPERATIONS_STAFF`, `FINANCE_STAFF`, `MANAGER_APPROVER` | Seluruh endpoint pembacaan `GET` (Customers, Sales Orders, Delivery Orders) |
 | `sales_orders:write` | `OPERATIONS_STAFF` | Registrasi/edit profil customer & pembuatan Sales Order |
-| `stock:verify` | `OPERATIONS_STAFF` | Verifikasi stok & konfirmasi/reservasi Sales Order |
-| `dispatches:write` | `OPERATIONS_STAFF` | Pengiriman / Delivery Order (Sesi 3) |
+| `stock:verify` | `OPERATIONS_STAFF` | Verifikasi ketersediaan stok sisa SO (`verify-stock`) & konfirmasi/reservasi SO |
+| `dispatches:write` | `OPERATIONS_STAFF` | Penerbitan Delivery Order (*partial/full*) & konfirmasi Signed DO |
 | `sales_orders:approve` | `FINANCE_STAFF`, `MANAGER_APPROVER` | Aktivasi/update kredit & status customer, otorisasi kredit & diskon (wajib `notCreator`) |
 | `customer_invoices:write` | `FINANCE_STAFF` | Penerbitan invoice pelanggan (Sesi 4) |
 | `receipts_incoming:write` | `FINANCE_STAFF` | Pencatatan & alokasi penerimaan kas (Sesi 4) |
 | `reconciliation:write` | `FINANCE_STAFF` | Persiapan rekonsiliasi bank/AR (Sesi 5) |
 | `aging:approve` | `MANAGER_APPROVER` | Persetujuan aging / write-off / rekonsiliasi (Sesi 5) |
 
-> `SYSTEM_ADMIN` dan `HR_PAYROLL_STAFF` tidak memiliki business duty pada siklus `pendapatan` dan selalu ditolak `403` pada endpoint bisnis.
+> `SYSTEM_ADMIN` dan `HR_PAYROLL_STAFF` tidak memiliki business duty pada siklus `pendapatan` dan selalu ditolak `403 SYSTEM_ADMIN_FORBIDDEN` pada endpoint bisnis.
 
 ### 2.2. Header Mode Isolasi (`REVENUE_USE_CORE_STUBS="true"`)
 
@@ -267,3 +267,110 @@ Dokumen ini menjadi referensi kontrak integrasi Frontend (`PendapatanView`, `Cus
 
 - **Required Duty (`pendapatan`):** `stock:verify` atau `sales_orders:write` (khusus `OPERATIONS_STAFF`).
 - **Headers Wajib:** `Idempotency-Key`.
+
+### 4.7. `POST /api/revenue/sales-orders/[soId]/verify-stock` — Verifikasi Ketersediaan Stok Sisa SO
+
+- **Required Duty (`pendapatan`):** `stock:verify` (`OPERATIONS_STAFF`).
+- **Headers Wajib:** `Idempotency-Key`.
+- **Aturan Bisnis:**
+  - SO harus ditemukan (`404 SALES_ORDER_NOT_FOUND`) dan berstatus `CONFIRMED` atau `PARTIALLY_DELIVERED` (`409 INVALID_SO_STATUS` bila status lain).
+  - Menghitung per item `orderedQty`, `alreadyShippedQty`, `remainingQty`, `availableStock`, `isSufficient`, `shortageQty`, dan `allSufficient`, sekaligus mencatat log ke tabel `public.stock_checks`.
+- **Response `200 OK`:**
+  ```json
+  {
+    "salesOrderId": 1,
+    "soId": 1,
+    "soNumber": "SO-20261126-0001",
+    "orderStatus": "CONFIRMED",
+    "warehouseId": null,
+    "verifiedByUserId": "11111111-1111-4111-8111-111111111111",
+    "verifiedAt": "2026-12-09T05:15:00.000Z",
+    "allSufficient": true,
+    "stockCheckIds": [2],
+    "items": [
+      {
+        "salesOrderItemId": 1,
+        "productId": 1,
+        "sku": "PRD-0001",
+        "orderedQty": 40,
+        "alreadyShippedQty": 0,
+        "remainingQty": 40,
+        "availableStock": 500,
+        "isSufficient": true,
+        "shortageQty": 0,
+        "availabilityResult": "AVAILABLE"
+      }
+    ]
+  }
+  ```
+
+
+---
+
+## 5. Grup Endpoint: Delivery Orders & Signed DO (`/api/revenue/delivery-orders`) — UC4
+
+> **Prasyarat Migrasi:** Jalankan migrasi aditif `supabase/migrations/011_delivery_orders_uc4.sql` untuk mengaktifkan kolom metadata `created_by`, `dispatched_at`, `signed_by_user_id`, detail kendaraan armada (`vehicle_plate`, `driver_name`, `tracking_number`), tabel `public.revenue_stock_movements`, seed `carriers` default (`carrierId: 1..3`), serta fungsi transaksi atomik PL/pgSQL.
+
+### 5.1. `GET /api/revenue/delivery-orders` — Daftar Delivery Orders
+
+- **Required Duty (`pendapatan`):** `cycle:read`.
+- **Query Parameters (opsional):**
+  - `salesOrderId` (atau `soId`): filter berdasarkan ID Sales Order.
+  - `customerId`: filter berdasarkan ID Customer.
+  - `status`: `DRAFT` | `SCHEDULED` | `IN_TRANSIT` (alias `DISPATCHED`) | `DELIVERED` | `SIGNED` | `CANCELLED`.
+  - `page` (`>= 1`) atau `cursor`, serta `limit` (`1..100`, default `20`).
+- **Response `200 OK`:** `{ items: DeliveryOrderSummaryDto[], total, nextCursor }`.
+
+### 5.2. `POST /api/revenue/delivery-orders` — Penerbitan Surat Jalan & Deduksi Stok Atomik
+
+- **Required Duty (`pendapatan`):** `dispatches:write` (khusus `OPERATIONS_STAFF`).
+- **Headers Wajib:** `Idempotency-Key` (`8..128` karakter).
+- **Aturan Bisnis & Validasi:**
+  1. SO harus ditemukan (`404 SALES_ORDER_NOT_FOUND`) dan berstatus `CONFIRMED` atau `PARTIALLY_DELIVERED` (selain itu ditolak **`409 INVALID_SO_STATUS`**).
+  2. Kuantitas kirim tiap item wajib `> 0` dan tidak boleh melampaui sisa kuantitas SO yang belum terkirim (**`400 OVER_SHIPMENT_NOT_ALLOWED`**).
+  3. Stok fisik layak kirim di gudang harus mencukupi (**`409 INSUFFICIENT_STOCK`** beserta rincian seluruh item yang kurang pada `message` dan `fieldErrors.items`).
+  4. Mencatat `Delivery_Order` (`IN_TRANSIT`), item pengiriman, alokasi `Carrier`, mutasi keluar `Stock_Movement` (`OUT`), serta memperbarui status SO (`PARTIALLY_DELIVERED` jika pengiriman parsial, atau `PROCESSING` jika seluruh item telah diberangkatkan) secara atomik.
+- **Request Body:**
+  ```json
+  {
+    "salesOrderId": 1,
+    "carrier": {
+      "carrierName": "JNE Logistics",
+      "vehiclePlate": "B 9451 UJ",
+      "driverName": "Budi Santoso",
+      "trackingNumber": "JNE-20261207-001",
+      "route": "JABODETABEK"
+    },
+    "items": [
+      {
+        "productId": 1,
+        "quantity": 20
+      }
+    ],
+    "notes": "Pengiriman tahap pertama gudang Bekasi"
+  }
+  ```
+- **Response `201 Created`:** Objek `DeliveryOrderDetailDto` lengkap beserta `stockMovementIds` & `stockMovements`.
+
+### 5.3. `GET /api/revenue/delivery-orders/[id]` — Detail Lengkap Delivery Order
+
+- **Required Duty (`pendapatan`):** `cycle:read`.
+- **Response `200 OK`:** Detail DO termasuk `items`, `carrier`, `stockMovements`, dan `signedDo` (`null` jika belum ditandatangani). Mengembalikan `404 DELIVERY_ORDER_NOT_FOUND` bila ID tidak ada.
+
+### 5.4. `POST /api/revenue/delivery-orders/[id]/sign` — Konfirmasi Bukti Terima (`Signed DO`)
+
+- **Required Duty (`pendapatan`):** `dispatches:write` (khusus `OPERATIONS_STAFF`).
+- **Headers Wajib:** `Idempotency-Key`.
+- **Aturan Bisnis:**
+  1. DO harus ada (`404 DELIVERY_ORDER_NOT_FOUND`) dan berstatus `IN_TRANSIT` (jika sudah `SIGNED`/`DELIVERED`/`CANCELLED` -> **`409 INVALID_DO_STATUS`**).
+  2. Mengubah status DO menjadi `SIGNED` dan mengunci bukti tanda tangan (`receiverName`, `proofUrl`/`signedDocumentRef`, `signedAt`, `signedByUserId`) sebagai syarat *3-way matching* penerbitan Invoice di Sesi 4.
+  3. Apabila seluruh kuantitas pada Sales Order induk telah terpenuhi oleh DO berstatus `SIGNED`, status Sales Order otomatis diperbarui menjadi **`DELIVERED`**.
+- **Request Body:**
+  ```json
+  {
+    "receiverName": "Hendra Wijaya (Kepala Gudang Pelanggan)",
+    "proofUrl": "https://storage.ultrajaya.co.id/signed-do/DO-20261207-001.pdf",
+    "notes": "Barang diterima lengkap dengan cap basah pelanggan"
+  }
+  ```
+- **Response `200 OK`:** Objek `DeliveryOrderDetailDto` terbaru dengan `status: "SIGNED"` dan objek `signedDo` terisi lengkap.

@@ -176,6 +176,20 @@ export async function parseJsonBody(request) {
 }
 
 /**
+ * Mem-parsing JSON object opsional dari request body (mengembalikan `{}` jika body kosong).
+ * Berguna untuk action endpoint seperti `verify-stock` yang boleh dipanggil dengan atau tanpa body JSON.
+ * @param {Request} request
+ * @returns {Promise<Record<string, unknown>>}
+ */
+export async function parseOptionalJsonBody(request) {
+  const raw = await readRawRequestBody(request);
+  if (!raw || !raw.trim()) {
+    return {};
+  }
+  return parseJsonBody(request);
+}
+
+/**
  * Mengembalikan response sukses generik (single resource / hasil mutasi).
  * @param {unknown} data
  * @param {{ status?: number, headers?: HeadersInit }} [options]

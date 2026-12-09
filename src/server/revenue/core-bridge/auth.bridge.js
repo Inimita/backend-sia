@@ -1,7 +1,7 @@
 /**
  * Core Bridge #1: Auth & Authorization Bridge (`auth.bridge.js`)
  * Mengelola verifikasi actor server-side, pengecekan status aktif,
- * penugasan siklus `pendapatan`, kecocokan 9 duty resmi kontrak frontend/backend,
+ * penugasan siklus `pendapatan`, kecocokan 9 duty resmi kontrak frontend/backend (`DUTY_CATALOG`),
  * invariant `notCreator`, injeksi CORS terisolasi, serta wrapper guard Next.js Route Handler.
  *
  * Saat `REVENUE_USE_CORE_STUBS="true"`, actor dibaca dari header HTTP dev
@@ -43,7 +43,7 @@ export const REVENUE_DUTIES = Object.freeze({
 });
 
 /**
- * Katalog terpusat duty siklus `pendapatan` beserta daftar role yang sah memegangnya.
+ * Katalog terpusat 9 duty siklus `pendapatan` beserta daftar role yang sah memegangnya.
  */
 export const DUTY_CATALOG = Object.freeze([
   Object.freeze({
@@ -118,7 +118,7 @@ function buildRoleEligibleDutiesMap() {
 
 /**
  * Matriks resmi Role -> Duty yang diizinkan pada siklus `pendapatan`.
- * SYSTEM_ADMIN tidak memiliki business duty default dan ditolak 403 pada endpoint bisnis.
+ * SYSTEM_ADMIN dan HR_PAYROLL_STAFF tidak memiliki business duty pada siklus `pendapatan`.
  */
 export const ROLE_ELIGIBLE_DUTIES = buildRoleEligibleDutiesMap();
 
@@ -227,7 +227,13 @@ export async function resolveActor(request) {
  */
 export function hasDuty(actor, duty) {
   if (!actor || actor.active !== true) return false;
-  if (!ROLES[actor.role] || actor.role === ROLES.SYSTEM_ADMIN) return false;
+  if (
+    !ROLES[actor.role] ||
+    actor.role === ROLES.SYSTEM_ADMIN ||
+    actor.role === ROLES.HR_PAYROLL_STAFF
+  ) {
+    return false;
+  }
   if (!Array.isArray(actor.cycles) || !actor.cycles.includes(REVENUE_CYCLE_ID)) {
     return false;
   }
@@ -257,6 +263,7 @@ export function assertDuty(actor, duty, customMessage) {
 /**
  * Memvalidasi aturan otorisasi lengkap:
  * active === true AND role eligible AND cycle === 'pendapatan' AND exact duty match.
+ * `SYSTEM_ADMIN` dan `HR_PAYROLL_STAFF` selalu ditolak dengan `403 SYSTEM_ADMIN_FORBIDDEN`.
  * @param {any} actor
  * @param {{ duty?: string, anyOfDuties?: string[] }} [requirements]
  */
@@ -273,9 +280,12 @@ export function assertAuthorized(actor, { duty, anyOfDuties } = {}) {
     throw forbiddenError("Role pengguna tidak dikenali.", "INVALID_ROLE");
   }
 
-  if (actor.role === ROLES.SYSTEM_ADMIN) {
+  if (
+    actor.role === ROLES.SYSTEM_ADMIN ||
+    actor.role === ROLES.HR_PAYROLL_STAFF
+  ) {
     throw forbiddenError(
-      "SYSTEM_ADMIN hanya berwenang mengelola user & assignment, bukan transaksi atau approval bisnis pendapatan.",
+      `Role ${actor.role} tidak memiliki wewenang operasional maupun approval bisnis pada siklus "${REVENUE_CYCLE_ID}".`,
       "SYSTEM_ADMIN_FORBIDDEN",
     );
   }
@@ -331,20 +341,6 @@ export function assertNotCreator(actor, creatorUserId, documentLabel = "dokumen"
  * Wrapper Higher-Order Function untuk Next.js App Router Route Handlers.
  * Menjamin seluruh response (2xx, replay Idempotency-Key, maupun error 4xx/5xx)
  * memiliki header CORS dinamis sesuai `REVENUE_ALLOWED_ORIGINS`.
- *
- * @param {{
- *   duty?: string,
- *   anyOfDuties?: string[],
- *   requireIdempotency?: boolean
- * }} options
- * @param {(
- *   request: Request,
- *   ctx: {
- *     actor: { userId: string, role: string, active: boolean, cycles: readonly string[], duties: readonly string[], isStub: boolean },
- *     params: Record<string, string>,
- *     idempotencyKey: string | null
- *   }
- * ) => Promise<Response>} handler
  */
 export function withRevenueAuth(options, handler) {
   return async function revenueRouteHandler(request, routeContext) {
