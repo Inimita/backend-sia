@@ -43,7 +43,7 @@ export async function reviewMaterials(id: string, planningNote: string) {
   });
 }
 
-export async function releaseOrder(id: string, batchNumber: string) {
+export async function releaseOrder(id: string) {
   const existing = await repository.findById(id);
   if (!existing) throw new Error("Production order tidak ditemukan");
   if (existing.status_order !== "Siap dirilis") {
@@ -51,7 +51,6 @@ export async function releaseOrder(id: string, batchNumber: string) {
   }
   return repository.update(id, {
     status_order: "Dirilis ke produksi",
-    linked_batch_number: batchNumber,
-    planning_note: `Order telah dirilis ke produksi dengan nomor batch ${batchNumber}.`,
+    planning_note: `Order telah dirilis ke produksi dengan nomor batch.`,
   });
 }
