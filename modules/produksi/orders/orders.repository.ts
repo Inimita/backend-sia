@@ -90,3 +90,16 @@ export async function remove(id: string) {
   if (error) throw error;
   return data;
 }
+
+export async function releaseAtomically(id: string) {
+  const { data, error } = await supabaseAdmin.rpc(
+    "release_production_order",
+    {
+      p_order_id: id,
+    },
+  );
+
+  if (error) throw error;
+
+  return data;
+}

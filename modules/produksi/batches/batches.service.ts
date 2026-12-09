@@ -187,11 +187,12 @@ export async function reviewHpp(id: number, input: unknown) {
     hpp_per_unit: hppPerUnit,
   });
 
-  await repository.createOtorisasi({
+  const otorisasi = await repository.createOtorisasi({
     id_hpp: hpp.id_hpp,
     jenis_transaksi: "HPP Batch",
     status_persetujuan: "Terverifikasi Audit",
     tanggal_persetujuan: new Date().toISOString().split("T")[0],
+    catatan_controller: validated.controller_note,
   });
 
   return {
@@ -199,6 +200,6 @@ export async function reviewHpp(id: number, input: unknown) {
     actual_quantity: qty,
     hpp_per_unit: hppPerUnit,
     total_biaya_produksi: total,
-    controller_note: validated.controller_note,
+    otorisasi_akuntansi: [otorisasi],
   };
 }

@@ -304,6 +304,7 @@ export async function createOtorisasi(input: {
   jenis_transaksi: string;
   status_persetujuan: string;
   tanggal_persetujuan: string;
+  catatan_controller: string;
 }) {
   const { data, error } = await supabaseAdmin
     .from("otorisasi_akuntansi")
