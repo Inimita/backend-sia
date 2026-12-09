@@ -132,12 +132,12 @@ export async function computeBatchCustomerExposure(customerIds) {
   const doIds = deliveryOrders.map((row) => row.do_id);
 
   // Batch Tahap 3 (Kondisional): Ambil Invoices aktif (bukan DRAFT/CANCELLED)
-  /** @type {Array<{ invoice_id: any, do_id: any, total_amount: string, invoice_status: string }>} */
+  /** @type {Array<Record<string, any>>} */
   let activeInvoices = [];
   if (doIds.length > 0) {
     const invResult = await supabase
       .from("invoices")
-      .select("invoice_id, do_id, total_amount, invoice_status")
+      .select("*")
       .in("do_id", doIds)
       .not("invoice_status", "in", '("DRAFT","CANCELLED")');
 
@@ -223,9 +223,23 @@ export async function computeBatchCustomerExposure(customerIds) {
       inv.total_amount,
       "invoiceTotal",
     );
-    const soKey = doToSoMap.get(String(inv.do_id));
+    // Gunakan inv.dpp sebagai pengurang porsi SO (karena so.total_amount merupakan nilai pre-tax / DPP)
+    // agar PPN pada faktur parsial tidak mendistorsi sisa Unbilled Released SO.
+    const invBilledSoPortionBig =
+      inv.dpp !== undefined && inv.dpp !== null
+        ? numericStringToMinorBigInt(inv.dpp, "invoiceDpp")
+        : invTotalBig;
+
+    const soKey =
+      inv.so_id !== undefined && inv.so_id !== null
+        ? String(inv.so_id)
+        : doToSoMap.get(String(inv.do_id));
+
     if (soKey) {
-      billedPerSoBig.set(soKey, (billedPerSoBig.get(soKey) ?? 0n) + invTotalBig);
+      billedPerSoBig.set(
+        soKey,
+        (billedPerSoBig.get(soKey) ?? 0n) + invBilledSoPortionBig,
+      );
     }
 
     if (!OPEN_AR_INVOICE_STATUSES.has(inv.invoice_status) || !soKey) {

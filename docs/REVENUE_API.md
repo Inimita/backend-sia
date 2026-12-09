@@ -374,3 +374,140 @@ Dokumen ini menjadi referensi kontrak integrasi Frontend (`PendapatanView`, `Cus
   }
   ```
 - **Response `200 OK`:** Objek `DeliveryOrderDetailDto` terbaru dengan `status: "SIGNED"` dan objek `signedDo` terisi lengkap.
+
+---
+
+## 6. Grup Endpoint: Billing / Customer Invoices, 3-Way Matching, & AR (`/api/revenue/invoices`) — Sesi 4
+
+> **Prasyarat Migrasi:** Jalankan migrasi aditif `supabase/migrations/012_invoices_three_way_match_ar.sql` untuk mengaktifkan kolom metadata `so_id`, `tax_rate_bps`, `notes`, `issued_at`, `created_by`, kolom jejak `core_sync_*` pada `public.invoices`, tabel relasi multi-DO `public.invoice_delivery_orders`, serta fungsi transaksi atomik PL/pgSQL `public.rev_create_invoice_tx`.
+>
+> **Adapter Sinkronisasi Core (`transaksi` & `perhitungan_pajak`):** Dikonfigurasi melalui env `REVENUE_CORE_SYNC_MODE`:
+> - `dry-run` *(default)*: Menghasilkan payload siap-pakai untuk tabel `transaksi` (`siklus = 'pendapatan'`) dan `perhitungan_pajak` tanpa bergantung pada ketersediaan tabel tim Core, sekaligus mem-posting jurnal piutang seimbang ke `journal.bridge.js` saat mode stub aktif.
+> - `disabled`: Menonaktifkan sinkronisasi Core namun tetap melampirkan ringkasan payload preview.
+> - `active` *(non-blocking)* / `strict`: Menulis langsung ke tabel `transaksi` dan `perhitungan_pajak` bila tersedia.
+
+### 6.1. `POST /api/revenue/invoices/three-way-match` — Preview & Validasi Ketat 3-Way Matching
+
+- **Required Duty (`pendapatan`):** `customer_invoices:write` (khusus `FINANCE_STAFF`).
+- **Aturan Validasi 3-Way Matching Ketat:**
+  1. Seluruh `deliveryOrderIds` wajib ditemukan (`404 DELIVERY_ORDER_NOT_FOUND`) dan berasal dari `salesOrderId` yang sama (**`400 DO_SO_MISMATCH`**).
+  2. Seluruh DO wajib berstatus `SIGNED` dengan kelengkapan bukti terima (`signed_by_name`, `signed_do_file`, `signed_do_date`) (**`409 DO_NOT_SIGNED`**).
+  3. Tidak boleh ada DO yang sudah pernah ditagih pada faktur aktif sebelumnya (`status <> 'CANCELLED'`) (**`409 DO_ALREADY_INVOICED`**).
+  4. Bila klien mengirim array `items` untuk pencocokan draf angka klien, setiap `productId`, `quantity`, `unitPrice`, dan `lineTotal` wajib cocok persis dengan kuantitas terkirim pada *Signed DO* dan harga satuan final pada SO terkonfirmasi (**`422 THREE_WAY_MATCH_FAILED`** beserta rincian `fieldErrors.discrepancies`).
+  5. Seluruh kalkulasi `subtotal`, alokasi proporsional `discountTotal` dari SO (tanpa *rounding drift* pada faktur pelunasan terakhir), `dpp`, `taxAmount` (`PPN` default `1100` bps = `11%`), dan `grandTotal` dihitung deterministik menggunakan `BigInt` (integer IDR minor units).
+- **Request Body:**
+  ```json
+  {
+    "salesOrderId": 1,
+    "deliveryOrderIds": [1],
+    "taxRateBps": 1100
+  }
+  ```
+- **Response `200 OK`:** Hasil `matched: true`, rincian per item, `subtotal`, `discountTotal`, `dpp`, `taxRateBps`, `taxRate`, `taxAmount`, `grandTotal`, dan estimasi `dueDate` (`invoiceDate + customer.paymentTermDays`).
+
+### 6.2. `POST /api/revenue/invoices` — Penerbitan Customer Invoice Atomik & AR Ledger
+
+- **Required Duty (`pendapatan`):** `customer_invoices:write` (khusus `FINANCE_STAFF`).
+- **Headers Wajib:** `Idempotency-Key` (`8..128` karakter).
+- **Proses Bisnis Atomik:**
+  1. Menjalankan mesin validasi *3-way matching* yang sama (mendukung penagihan parsial per *Signed DO* maupun penggabungan beberapa *Signed DO* milik satu SO).
+  2. Membuat record `public.invoices` (`status = 'ISSUED'`, `paymentStatus = 'UNPAID'`, nomor format `INV-YYYYMMDD-XXXXXX`), `public.invoice_details`, tautan `public.invoice_delivery_orders`, serta jurnal mutasi Piutang Usaha pada `public.ar_ledgers` (`transaction_type = 'INVOICE'`, `debit = grandTotal`, `credit = 0`, `balance = prevBalance + grandTotal`) dalam satu transaksi atomik.
+  3. Memastikan `credit-exposure.js` memindahkan porsi pra-pajak (`dpp`) dari `Unbilled Released SO` ke `Outstanding AR` (`grandTotal` termasuk PPN) sehingga **bebas *double counting***.
+  4. Memanggil `syncInvoiceToCoreTransaction` pada `src/server/revenue/adapters/core-transaction.adapter.js`.
+- **Request Body:**
+  ```json
+  {
+    "salesOrderId": 1,
+    "deliveryOrderIds": [1],
+    "issuedAt": "2026-12-09",
+    "taxRateBps": 1100,
+    "notes": "Penagihan tahap 1 sesuai Signed DO"
+  }
+  ```
+- **Response `201 Created`:** Objek `InvoiceDetailDto` lengkap beserta `threeWayMatchSummary`, `arLedgers`, dan `coreSyncStatus`.
+
+### 6.3. `GET /api/revenue/invoices` — Daftar Customer Invoices
+
+- **Required Duty (`pendapatan`):** `cycle:read` (`OPERATIONS_STAFF`, `FINANCE_STAFF`, `MANAGER_APPROVER`).
+- **Query Parameters (opsional):**
+  - `customerId`: filter berdasarkan ID Customer.
+  - `salesOrderId` (atau `soId`): filter berdasarkan ID Sales Order.
+  - `status`: `UNPAID` (dipetakan ke `ISSUED` pada enum DB) | `ISSUED` | `PARTIALLY_PAID` | `PAID` | `OVERDUE` | `WRITTEN_OFF` | `CANCELLED`.
+  - `overdueOnly`: `true` | `false` (menyaring faktur belum lunas yang sudah melewati `dueDate`).
+  - `page` (`>= 1`) atau `cursor`, serta `limit` (`1..100`, default `20`).
+- **Response `200 OK`:** `{ items: InvoiceSummaryDto[], total, nextCursor }` lengkap dengan `customerName`, `soNumber`, `deliveryOrderIds`, `deliveryOrderNumbers`, `grandTotal`, `paidAmount`, `remainingBalance`, `dueDate`, `status`, `paymentStatus`, dan `createdByUserId`.
+
+### 6.4. `GET /api/revenue/invoices/[id]` — Detail Lengkap Customer Invoice
+
+- **Required Duty (`pendapatan`):** `cycle:read`.
+- **Response `200 OK`:** Detail lengkap Invoice termasuk `items`, `deliveryOrderIds`, `deliveryOrderNumbers`, `grandTotal`, `paidAmount`, `remainingBalance`, `arLedgers`, dan `coreSyncStatus`. Mengembalikan `404 INVOICE_NOT_FOUND` bila ID tidak ditemukan.
+
+---
+
+## 7. Grup Endpoint: Penerimaan Kas — Cicilan & Multi-Invoice (`/api/revenue/cash-receipts`) — Sesi 5
+
+> **Prasyarat Migrasi:** Jalankan migrasi aditif `supabase/migrations/013_cash_receipts_reconciliations_ar_aging.sql` untuk mengaktifkan kolom metadata `bank_account_ref`, `bank_reference_number` (unik), `reconciliation_status`, tabel `public.reconciliation_items`, tabel `public.ar_aging_reviews`, serta fungsi transaksi atomik PL/pgSQL `rev_create_cash_receipt_tx` & `rev_create_bank_reconciliation_tx`.
+
+### 7.1. `GET /api/revenue/cash-receipts` & `GET /api/revenue/cash-receipts/[id]`
+
+- **Required Duty (`pendapatan`):** `cycle:read`.
+- **Query Parameters (list):** `customerId`, `invoiceId`, `reconciliationStatus` (`UNRECONCILED` | `RECONCILED`), `fromDate`, `toDate`, `page`, `limit`, `cursor`.
+- **Response `200 OK`:** Daftar `{ items, total, nextCursor }` atau detail `CashReceiptDto` (`receiptNumber`, `customerName`, `paymentMethod`, `bankAccountRef`, `bankReferenceNumber`/`bankReference`, `totalAmount`, `allocations`, `reconciliationStatus`, `createdByUserId`). Mengembalikan `404 CASH_RECEIPT_NOT_FOUND` bila ID tidak ditemukan.
+
+### 7.2. `POST /api/revenue/cash-receipts` — Pencatatan Penerimaan Kas Atomik (Cicilan / Multi-Invoice)
+
+- **Required Duty (`pendapatan`):** `receipts_incoming:write` (khusus `FINANCE_STAFF`).
+- **Headers Wajib:** `Idempotency-Key`.
+- **Validasi Bisnis (`BigInt`):**
+  1. `SUM(allocations[].amount)` wajib sama persis dengan `totalAmount` dan `> 0` (**`400 INVALID_ALLOCATION_SUM`**).
+  2. Setiap invoice wajib milik `customerId` yang sama (**`400 INVOICE_CUSTOMER_MISMATCH`**) dan berstatus `ISSUED` (`UNPAID`), `PARTIALLY_PAID`, atau `OVERDUE` (**`409 INVALID_INVOICE_STATUS`**).
+  3. Setiap `allocations[].amount` tidak boleh melebihi `invoice.remainingBalance` (**`400 OVERPAYMENT_NOT_ALLOWED`**).
+  4. `bankReferenceNumber` tidak boleh duplikat dengan penerimaan kas aktif lain (**`409 DUPLICATE_BANK_REFERENCE`**).
+  5. Secara atomik membuat `cash_receipts` (`VALIDATED`), `receipt_allocations`, mencatat `ar_ledgers` (`PAYMENT`), memperbarui status tiap invoice (`PARTIALLY_PAID` / `PAID`), serta menurunkan `activeExposure` pelanggan di `credit-exposure.js`.
+- **Response `201 Created`:** `CashReceiptDto` + `updatedInvoices` + `updatedCustomerExposure` + `coreSyncStatus`.
+
+---
+
+## 8. Grup Endpoint: Rekonsiliasi Bank (`/api/revenue/reconciliations`) — Sesi 5
+
+### 8.1. `GET /api/revenue/reconciliations` & `GET /api/revenue/reconciliations/[id]`
+
+- **Required Duty (`pendapatan`):** `cycle:read`.
+- **Query Parameters (list):** `bankAccountRef`, `period` (`YYYY-MM`), `page`, `limit`, `cursor`.
+- **Response `200 OK`:** Daftar `{ items, total, nextCursor }` atau detail `ReconciliationDto` (`404 RECONCILIATION_NOT_FOUND` bila tidak ada).
+
+### 8.2. `POST /api/revenue/reconciliations` — Proses Rekonsiliasi Mutasi Bank Atomik
+
+- **Required Duty (`pendapatan`):** `reconciliation:write` (khusus `FINANCE_STAFF`).
+- **Headers Wajib:** `Idempotency-Key`.
+- **Validasi Bisnis (`BigInt`):**
+  1. Setiap `matchedReceiptId` wajib ada (`404 CASH_RECEIPT_NOT_FOUND`) dan belum pernah direkonsiliasi di sesi lain (**`409 RECEIPT_ALREADY_RECONCILED`**).
+  2. Setiap baris menghitung `varianceAmount = statementAmount - receipt.totalAmount` menggunakan `BigInt`: ditandai `MATCHED` bila selisih `0`, atau `DISCREPANCY` bila terdapat selisih (mis. biaya admin bank).
+  3. Memperbarui `reconciliationStatus` seluruh `cash_receipt` terkait menjadi `RECONCILED`.
+- **Response `201 Created`:** Ringkasan rekonsiliasi (`totalMatchedCount`, `totalDiscrepancyCount`, `totalSystemAmount`, `totalBankAmount`, `totalVariance`) beserta detail baris (`items` / `statementEntries`).
+
+---
+
+## 9. Grup Endpoint: Umur Piutang (AR Aging) & Persetujuan Tinjauan (`/api/revenue/ar-aging`) — Sesi 5
+
+### 9.1. `GET /api/revenue/ar-aging` — Laporan Umur Piutang Berbasis `BigInt`
+
+- **Required Duty (`pendapatan`):** `cycle:read`.
+- **Query Parameters:** `asOfDate` (`YYYY-MM-DD`, default tanggal hari ini Asia/Jakarta), `customerId` (opsional).
+- **Response `200 OK`:** Ringkasan `summary` / `buckets` (`current` `<= 0` hari, `days1To30` `1–30`, `days31To60` `31–60`, `days61To90` `61–90`, `over90` `> 90` hari, dan `totalOutstanding`) beserta rincian per pelanggan (`customers[]`).
+
+### 9.2. `GET` & `POST /api/revenue/ar-aging/reviews` — Pengajuan Snapshot Tinjauan Umur Piutang
+
+- **Required Duty (`pendapatan`):** `cycle:read` (`POST` wajib `Idempotency-Key`).
+- **Proses Bisnis (`POST`):** Menyimpan snapshot immutable laporan umur piutang pada `asOfDate` dengan status `PENDING_APPROVAL` dan mencatat `createdByUserId`.
+- **Response `201 Created`:** `ArAgingReviewDto` lengkap beserta `snapshot`.
+
+### 9.3. `POST /api/revenue/ar-aging/reviews/[id]/approve` — Persetujuan Tinjauan (SoD Ketat)
+
+- **Required Duty (`pendapatan`):** `aging:approve` (khusus `MANAGER_APPROVER`).
+- **Headers Wajib:** `Idempotency-Key`.
+- **Validasi Bisnis:**
+  1. Tinjauan harus ada (`404 AR_AGING_REVIEW_NOT_FOUND`) dan berstatus `PENDING_APPROVAL` (**`409 INVALID_REVIEW_STATUS`**).
+  2. **Segregation of Duties (`assertNotCreator`):** bila `actor.userId === review.createdByUserId` -> ditolak **`403 SOD_VIOLATION`**.
+  3. Mendukung `decision`: `APPROVED` atau `REJECTED` beserta `approvalNotes` (wajib minimal 3 karakter jika `REJECTED`).
+- **Response `200 OK`:** `ArAgingReviewDto` terbaru dengan `status`, `reviewedByUserId`, `reviewedAt`, dan `approvalNotes`.
