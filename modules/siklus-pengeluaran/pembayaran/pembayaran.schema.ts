@@ -88,7 +88,7 @@ export const createPembayaranSchema = z
       .nullable()
       .optional(),
 
-    diotorisasi_oleh: positiveId.nullable().optional(),
+
 
     berkas_bukti: z
       .string()

@@ -32,23 +32,7 @@ function requireActorId(actorId: number): number {
   return actorId;
 }
 
-function validateOptionalActorId(
-  actorId: number | null | undefined,
-): number | null {
-  if (actorId === undefined || actorId === null) {
-    return null;
-  }
 
-  if (
-    !Number.isSafeInteger(actorId) ||
-    actorId <= 0 ||
-    actorId > MAX_INTEGER_ID
-  ) {
-    throw new Error("Identitas pemberi otorisasi tidak valid");
-  }
-
-  return actorId;
-}
 
 function toCents(value: number | string): bigint {
   const text = String(value);
@@ -152,9 +136,7 @@ export async function createPembayaran(
     rawInput,
   ) as CreatePembayaranInput;
 
-  const authorizedBy = validateOptionalActorId(
-    input.diotorisasi_oleh,
-  );
+
 
   const paymentDate = getPaymentDate(
     input.tanggal_pembayaran,
@@ -247,19 +229,19 @@ export async function createPembayaran(
     );
   }
 
-  const paymentInsert: Omit<
-    PembayaranInsert,
-    "no_pembayaran"
-  > = {
-    tanggal_pembayaran: paymentDate,
-    jumlah_pembayaran: fromCents(totalPaymentCents),
-    rekening_bank: input.rekening_bank,
-    referensi_pembayaran:
-      input.referensi_pembayaran ?? null,
-    diotorisasi_oleh: authorizedBy,
-    dibayar_oleh: validatedActorId,
-    berkas_bukti: input.berkas_bukti ?? null,
-  };
+ const paymentInsert: Omit<
+  PembayaranInsert,
+  "no_pembayaran"
+> = {
+  tanggal_pembayaran: paymentDate,
+  jumlah_pembayaran: fromCents(totalPaymentCents),
+  rekening_bank: input.rekening_bank,
+  referensi_pembayaran:
+    input.referensi_pembayaran ?? null,
+  diotorisasi_oleh: null,
+  dibayar_oleh: validatedActorId,
+  berkas_bukti: input.berkas_bukti ?? null,
+};
 
   const payment = await repository.createPayment(
     paymentInsert,
