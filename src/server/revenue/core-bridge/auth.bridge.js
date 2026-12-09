@@ -1,8 +1,8 @@
 /**
  * Core Bridge #1: Auth & Authorization Bridge (`auth.bridge.js`)
  * Mengelola verifikasi actor server-side, pengecekan status aktif,
- * penugasan siklus `pendapatan`, kecocokan `duty`, invariant `notCreator`,
- * serta wrapper guard untuk Next.js App Router Route Handlers.
+ * penugasan siklus `pendapatan`, kecocokan 9 duty resmi kontrak frontend/backend (`DUTY_CATALOG`),
+ * invariant `notCreator`, injeksi CORS terisolasi, serta wrapper guard Next.js Route Handler.
  *
  * Saat `REVENUE_USE_CORE_STUBS="true"`, actor dibaca dari header HTTP dev
  * (TIDAK PERNAH dari request body atau query string).
@@ -14,7 +14,7 @@ import {
   sodViolationError,
   unauthenticatedError,
 } from "../lib/errors.js";
-import { errorResponse } from "../lib/http.js";
+import { applyCorsHeaders, errorResponse } from "../lib/http.js";
 import { withIdempotency } from "./idempotency.bridge.js";
 
 export const REVENUE_CYCLE_ID = "pendapatan";
@@ -27,82 +27,100 @@ export const ROLES = Object.freeze({
   MANAGER_APPROVER: "MANAGER_APPROVER",
 });
 
+/**
+ * 9 Duty resmi siklus `pendapatan` (sinkron dengan `BACKEND_HANDOFF.md` & `permissions.ts` Frontend).
+ */
 export const REVENUE_DUTIES = Object.freeze({
   CYCLE_READ: "cycle:read",
-  REVENUE_READ: "revenue:read",
-  CUSTOMERS_READ: "customers:read",
-  CUSTOMERS_WRITE: "customers:write",
-  CREDIT_MANAGE: "credit:manage",
-  SALES_ORDERS_READ: "sales_orders:read",
   SALES_ORDERS_WRITE: "sales_orders:write",
-  SALES_ORDERS_APPROVE: "sales_orders:approve",
-  DISPATCHES_READ: "dispatches:read",
+  STOCK_VERIFY: "stock:verify",
   DISPATCHES_WRITE: "dispatches:write",
-  CUSTOMER_INVOICES_READ: "customer_invoices:read",
+  SALES_ORDERS_APPROVE: "sales_orders:approve",
   CUSTOMER_INVOICES_WRITE: "customer_invoices:write",
-  RECEIVABLES_READ: "receivables:read",
-  RECEIPTS_INCOMING_READ: "receipts_incoming:read",
   RECEIPTS_INCOMING_WRITE: "receipts_incoming:write",
-  RECEIPTS_INCOMING_VALIDATE: "receipts_incoming:validate",
-  RETURNS_READ: "returns:read",
-  RETURNS_WRITE: "returns:write",
-  RETURNS_INSPECT: "returns:inspect",
-  CREDIT_NOTES_WRITE: "credit_notes:write",
-  WRITEOFFS_READ: "writeoffs:read",
-  WRITEOFFS_RECOMMEND: "writeoffs:recommend",
-  WRITEOFFS_APPROVE: "writeoffs:approve",
-  RECONCILIATION_READ: "reconciliation:read",
   RECONCILIATION_WRITE: "reconciliation:write",
-  RECONCILIATION_APPROVE: "reconciliation:approve",
+  AGING_APPROVE: "aging:approve",
 });
 
 /**
- * Matriks resmi Role -> Duty yang diizinkan pada siklus `pendapatan` (sesuai docs/BACKEND_CONTRACT.md).
- * SYSTEM_ADMIN tidak pernah otomatis mendapat hak operasional maupun approval bisnis.
+ * Katalog terpusat 9 duty siklus `pendapatan` beserta daftar role yang sah memegangnya.
  */
-export const ROLE_ELIGIBLE_DUTIES = Object.freeze({
-  [ROLES.OPERATIONS_STAFF]: Object.freeze([
-    REVENUE_DUTIES.CYCLE_READ,
-    REVENUE_DUTIES.CUSTOMERS_READ,
-    REVENUE_DUTIES.CUSTOMERS_WRITE,
-    REVENUE_DUTIES.SALES_ORDERS_READ,
-    REVENUE_DUTIES.SALES_ORDERS_WRITE,
-    REVENUE_DUTIES.DISPATCHES_READ,
-    REVENUE_DUTIES.DISPATCHES_WRITE,
-    REVENUE_DUTIES.RETURNS_READ,
-    REVENUE_DUTIES.RETURNS_WRITE,
-    REVENUE_DUTIES.RETURNS_INSPECT,
-  ]),
-  [ROLES.FINANCE_STAFF]: Object.freeze([
-    REVENUE_DUTIES.CYCLE_READ,
-    REVENUE_DUTIES.REVENUE_READ,
-    REVENUE_DUTIES.CUSTOMER_INVOICES_READ,
-    REVENUE_DUTIES.CUSTOMER_INVOICES_WRITE,
-    REVENUE_DUTIES.RECEIVABLES_READ,
-    REVENUE_DUTIES.RECEIPTS_INCOMING_READ,
-    REVENUE_DUTIES.RECEIPTS_INCOMING_WRITE,
-    REVENUE_DUTIES.RECEIPTS_INCOMING_VALIDATE,
-    REVENUE_DUTIES.WRITEOFFS_READ,
-    REVENUE_DUTIES.WRITEOFFS_RECOMMEND,
-    REVENUE_DUTIES.RECONCILIATION_READ,
-    REVENUE_DUTIES.RECONCILIATION_WRITE,
-  ]),
-  [ROLES.MANAGER_APPROVER]: Object.freeze([
-    REVENUE_DUTIES.CYCLE_READ,
-    REVENUE_DUTIES.REVENUE_READ,
-    REVENUE_DUTIES.CREDIT_MANAGE,
-    REVENUE_DUTIES.SALES_ORDERS_APPROVE,
-    REVENUE_DUTIES.CREDIT_NOTES_WRITE,
-    REVENUE_DUTIES.WRITEOFFS_APPROVE,
-    RECONCILIATION_APPROVE_DUTY(),
-  ]),
-  [ROLES.HR_PAYROLL_STAFF]: Object.freeze([]),
-  [ROLES.SYSTEM_ADMIN]: Object.freeze([]),
-});
+export const DUTY_CATALOG = Object.freeze([
+  Object.freeze({
+    code: REVENUE_DUTIES.CYCLE_READ,
+    eligibleRoles: Object.freeze([
+      ROLES.OPERATIONS_STAFF,
+      ROLES.FINANCE_STAFF,
+      ROLES.MANAGER_APPROVER,
+    ]),
+  }),
+  Object.freeze({
+    code: REVENUE_DUTIES.SALES_ORDERS_WRITE,
+    eligibleRoles: Object.freeze([ROLES.OPERATIONS_STAFF]),
+  }),
+  Object.freeze({
+    code: REVENUE_DUTIES.STOCK_VERIFY,
+    eligibleRoles: Object.freeze([ROLES.OPERATIONS_STAFF]),
+  }),
+  Object.freeze({
+    code: REVENUE_DUTIES.DISPATCHES_WRITE,
+    eligibleRoles: Object.freeze([ROLES.OPERATIONS_STAFF]),
+  }),
+  Object.freeze({
+    code: REVENUE_DUTIES.SALES_ORDERS_APPROVE,
+    eligibleRoles: Object.freeze([
+      ROLES.FINANCE_STAFF,
+      ROLES.MANAGER_APPROVER,
+    ]),
+  }),
+  Object.freeze({
+    code: REVENUE_DUTIES.CUSTOMER_INVOICES_WRITE,
+    eligibleRoles: Object.freeze([ROLES.FINANCE_STAFF]),
+  }),
+  Object.freeze({
+    code: REVENUE_DUTIES.RECEIPTS_INCOMING_WRITE,
+    eligibleRoles: Object.freeze([ROLES.FINANCE_STAFF]),
+  }),
+  Object.freeze({
+    code: REVENUE_DUTIES.RECONCILIATION_WRITE,
+    eligibleRoles: Object.freeze([ROLES.FINANCE_STAFF]),
+  }),
+  Object.freeze({
+    code: REVENUE_DUTIES.AGING_APPROVE,
+    eligibleRoles: Object.freeze([ROLES.MANAGER_APPROVER]),
+  }),
+]);
 
-function RECONCILIATION_APPROVE_DUTY() {
-  return REVENUE_DUTIES.RECONCILIATION_APPROVE;
+function buildRoleEligibleDutiesMap() {
+  /** @type {Record<string, string[]>} */
+  const map = {
+    [ROLES.OPERATIONS_STAFF]: [],
+    [ROLES.FINANCE_STAFF]: [],
+    [ROLES.MANAGER_APPROVER]: [],
+    [ROLES.HR_PAYROLL_STAFF]: [],
+    [ROLES.SYSTEM_ADMIN]: [],
+  };
+
+  for (const entry of DUTY_CATALOG) {
+    for (const role of entry.eligibleRoles) {
+      map[role].push(entry.code);
+    }
+  }
+
+  return Object.freeze({
+    [ROLES.OPERATIONS_STAFF]: Object.freeze(map[ROLES.OPERATIONS_STAFF]),
+    [ROLES.FINANCE_STAFF]: Object.freeze(map[ROLES.FINANCE_STAFF]),
+    [ROLES.MANAGER_APPROVER]: Object.freeze(map[ROLES.MANAGER_APPROVER]),
+    [ROLES.HR_PAYROLL_STAFF]: Object.freeze([]),
+    [ROLES.SYSTEM_ADMIN]: Object.freeze([]),
+  });
 }
+
+/**
+ * Matriks resmi Role -> Duty yang diizinkan pada siklus `pendapatan`.
+ * SYSTEM_ADMIN dan HR_PAYROLL_STAFF tidak memiliki business duty pada siklus `pendapatan`.
+ */
+export const ROLE_ELIGIBLE_DUTIES = buildRoleEligibleDutiesMap();
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -121,12 +139,6 @@ function parseCsvHeader(rawHeader) {
 
 /**
  * Membaca mock actor dari header HTTP dev ketika `REVENUE_USE_CORE_STUBS="true"`.
- * Header yang didukung:
- * - `x-dev-user-id` (UUID wajib)
- * - `x-dev-role` (wajib salah satu dari 5 ROLES resmi)
- * - `x-dev-active` (opsional: "true" default, "false" untuk simulasi akun non-aktif)
- * - `x-dev-cycles` (opsional CSV: default "pendapatan" untuk role operasional siklus pendapatan)
- * - `x-dev-duties` (opsional CSV: jika diisi, tetap dibatasi hanya pada duty yang sah untuk role tsb)
  * @param {Request} request
  */
 function resolveStubActorFromHeaders(request) {
@@ -172,7 +184,9 @@ function resolveStubActorFromHeaders(request) {
 
   const rawDutiesHeader = request.headers.get("x-dev-duties");
   const requestedDuties =
-    rawDutiesHeader !== null ? parseCsvHeader(rawDutiesHeader) : [...eligibleDuties];
+    rawDutiesHeader !== null
+      ? parseCsvHeader(rawDutiesHeader)
+      : [...eligibleDuties];
 
   // Pastikan header dev tidak pernah bisa mengeskalasi duty di luar matriks resmi role
   const effectiveDuties = requestedDuties.filter((duty) =>
@@ -213,7 +227,13 @@ export async function resolveActor(request) {
  */
 export function hasDuty(actor, duty) {
   if (!actor || actor.active !== true) return false;
-  if (!ROLES[actor.role] || actor.role === ROLES.SYSTEM_ADMIN) return false;
+  if (
+    !ROLES[actor.role] ||
+    actor.role === ROLES.SYSTEM_ADMIN ||
+    actor.role === ROLES.HR_PAYROLL_STAFF
+  ) {
+    return false;
+  }
   if (!Array.isArray(actor.cycles) || !actor.cycles.includes(REVENUE_CYCLE_ID)) {
     return false;
   }
@@ -243,6 +263,7 @@ export function assertDuty(actor, duty, customMessage) {
 /**
  * Memvalidasi aturan otorisasi lengkap:
  * active === true AND role eligible AND cycle === 'pendapatan' AND exact duty match.
+ * `SYSTEM_ADMIN` dan `HR_PAYROLL_STAFF` selalu ditolak dengan `403 SYSTEM_ADMIN_FORBIDDEN`.
  * @param {any} actor
  * @param {{ duty?: string, anyOfDuties?: string[] }} [requirements]
  */
@@ -259,9 +280,12 @@ export function assertAuthorized(actor, { duty, anyOfDuties } = {}) {
     throw forbiddenError("Role pengguna tidak dikenali.", "INVALID_ROLE");
   }
 
-  if (actor.role === ROLES.SYSTEM_ADMIN) {
+  if (
+    actor.role === ROLES.SYSTEM_ADMIN ||
+    actor.role === ROLES.HR_PAYROLL_STAFF
+  ) {
     throw forbiddenError(
-      "SYSTEM_ADMIN hanya berwenang mengelola user & assignment, bukan transaksi atau approval bisnis pendapatan.",
+      `Role ${actor.role} tidak memiliki wewenang operasional maupun approval bisnis pada siklus "${REVENUE_CYCLE_ID}".`,
       "SYSTEM_ADMIN_FORBIDDEN",
     );
   }
@@ -280,7 +304,9 @@ export function assertAuthorized(actor, { duty, anyOfDuties } = {}) {
       : [];
 
   if (requiredCandidates.length > 0) {
-    const matched = requiredCandidates.some((candidate) => hasDuty(actor, candidate));
+    const matched = requiredCandidates.some((candidate) =>
+      hasDuty(actor, candidate),
+    );
     if (!matched) {
       throw forbiddenError(
         `Aksi ditolak: membutuhkan salah satu duty [${requiredCandidates.join(", ")}] pada siklus "${REVENUE_CYCLE_ID}".`,
@@ -313,22 +339,8 @@ export function assertNotCreator(actor, creatorUserId, documentLabel = "dokumen"
 
 /**
  * Wrapper Higher-Order Function untuk Next.js App Router Route Handlers.
- * Menangani autentikasi, otorisasi duty `pendapatan`, resolusi async `params` (Next.js 16),
- * opsional `Idempotency-Key`, dan pemformatan error terpusat.
- *
- * @param {{
- *   duty?: string,
- *   anyOfDuties?: string[],
- *   requireIdempotency?: boolean
- * }} options
- * @param {(
- *   request: Request,
- *   ctx: {
- *     actor: { userId: string, role: string, active: boolean, cycles: readonly string[], duties: readonly string[], isStub: boolean },
- *     params: Record<string, string>,
- *     idempotencyKey: string | null
- *   }
- * ) => Promise<Response>} handler
+ * Menjamin seluruh response (2xx, replay Idempotency-Key, maupun error 4xx/5xx)
+ * memiliki header CORS dinamis sesuai `REVENUE_ALLOWED_ORIGINS`.
  */
 export function withRevenueAuth(options, handler) {
   return async function revenueRouteHandler(request, routeContext) {
@@ -341,25 +353,25 @@ export function withRevenueAuth(options, handler) {
 
       const resolvedParams = routeContext?.params ? await routeContext.params : {};
 
-      if (options?.requireIdempotency) {
-        return await withIdempotency(
-          { request, actor, required: true },
-          (idempotencyKey) =>
-            handler(request, {
-              actor,
-              params: resolvedParams,
-              idempotencyKey,
-            }),
-        );
-      }
+      const response = options?.requireIdempotency
+        ? await withIdempotency(
+            { request, actor, required: true },
+            (idempotencyKey) =>
+              handler(request, {
+                actor,
+                params: resolvedParams,
+                idempotencyKey,
+              }),
+          )
+        : await handler(request, {
+            actor,
+            params: resolvedParams,
+            idempotencyKey: null,
+          });
 
-      return await handler(request, {
-        actor,
-        params: resolvedParams,
-        idempotencyKey: null,
-      });
+      return applyCorsHeaders(request, response);
     } catch (error) {
-      return errorResponse(error);
+      return applyCorsHeaders(request, errorResponse(error));
     }
   };
 }

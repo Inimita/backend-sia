@@ -19,6 +19,14 @@ export class RevenueError extends Error {
   }
 }
 
+export function badRequestError(
+  message = "Permintaan tidak valid.",
+  code = "BAD_REQUEST",
+  fieldErrors = {},
+) {
+  return new RevenueError({ status: 400, code, message, fieldErrors });
+}
+
 export function unauthenticatedError(
   message = "Sesi tidak valid atau belum terautentikasi.",
   code = "UNAUTHENTICATED",
@@ -117,6 +125,82 @@ export function mapDatabaseError(dbError) {
         "Nomor Sales Order sudah digunakan oleh dokumen lain.",
         "DUPLICATE_SO_NUMBER",
         { soNumber: ["Nomor Sales Order sudah terdaftar."] },
+      );
+    }
+    if (combined.includes("do_number")) {
+      return conflictError(
+        "Nomor Delivery Order sudah digunakan oleh dokumen lain.",
+        "DUPLICATE_DO_NUMBER",
+        { doNumber: ["Nomor Delivery Order sudah terdaftar."] },
+      );
+    }
+    if (combined.includes("carrier_code")) {
+      return conflictError(
+        "Kode Carrier sudah terdaftar.",
+        "DUPLICATE_CARRIER_CODE",
+        { carrierCode: ["Kode Carrier sudah digunakan."] },
+      );
+    }
+    if (combined.includes("invoice_number")) {
+      return conflictError(
+        "Nomor Invoice sudah digunakan oleh faktur lain.",
+        "DUPLICATE_INVOICE_NUMBER",
+        { invoiceNumber: ["Nomor Invoice sudah terdaftar."] },
+      );
+    }
+    if (combined.includes("efaktur_number")) {
+      return conflictError(
+        "Nomor e-Faktur sudah terdaftar pada faktur lain.",
+        "DUPLICATE_EFAKTUR_NUMBER",
+        { efakturNumber: ["Nomor e-Faktur sudah digunakan."] },
+      );
+    }
+    if (combined.includes("invoices_do_id_key")) {
+      return conflictError(
+        "Delivery Order tersebut sudah pernah ditagih pada faktur aktif.",
+        "DO_ALREADY_INVOICED",
+      );
+    }
+    if (combined.includes("receipt_number")) {
+      return conflictError(
+        "Nomor Cash Receipt sudah digunakan oleh penerimaan kas lain.",
+        "DUPLICATE_RECEIPT_NUMBER",
+        { receiptNumber: ["Nomor Cash Receipt sudah terdaftar."] },
+      );
+    }
+    if (combined.includes("bank_reference_number") || combined.includes("bank_ref_unique")) {
+      return conflictError(
+        "Nomor referensi transfer bank sudah terdaftar pada penerimaan kas lain.",
+        "DUPLICATE_BANK_REFERENCE",
+        { bankReferenceNumber: ["Nomor referensi bank sudah pernah dicatat."] },
+      );
+    }
+    if (
+      combined.includes("matched_receipt_id") ||
+      combined.includes("cash_receipts_statement_id_key")
+    ) {
+      return conflictError(
+        "Penerimaan kas tersebut sudah pernah direkonsiliasi.",
+        "RECEIPT_ALREADY_RECONCILED",
+      );
+    }
+    if (combined.includes("reference_no") || combined.includes("statement_ref")) {
+      return conflictError(
+        "Nomor referensi mutasi rekening koran sudah pernah direkonsiliasi.",
+        "DUPLICATE_STATEMENT_REF",
+        { statementEntries: ["Terdapat statementRef yang sudah pernah dicatat."] },
+      );
+    }
+    if (combined.includes("reconciliation_number")) {
+      return conflictError(
+        "Nomor dokumen rekonsiliasi sudah terdaftar.",
+        "DUPLICATE_RECONCILIATION_NUMBER",
+      );
+    }
+    if (combined.includes("review_number")) {
+      return conflictError(
+        "Nomor tinjauan umur piutang sudah terdaftar.",
+        "DUPLICATE_REVIEW_NUMBER",
       );
     }
     return conflictError(

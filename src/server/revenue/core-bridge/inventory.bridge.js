@@ -1,10 +1,17 @@
 /**
  * Core Bridge #4: Inventory Bridge (`inventory.bridge.js`)
  * Mengelola cek stok tersedia (eksklusi qty_reserved & qty_held), reservasi SO,
- * pengurangan stok saat DO dikirim, dan penerimaan/karantina retur penjualan.
+ * verifikasi stok sisa SO terkonfirmasi (`verifyDispatchableStock`),
+ * pencatatan Stock_Movement keluar (`OUT`) & deduksi stok saat DO dibuat beserta
+ * rincian item yang kurang (`409 INSUFFICIENT_STOCK`) & rollback atomik,
+ * serta penerimaan/karantina retur penjualan.
  */
 
-import { serviceUnavailableError, unprocessableError } from "../lib/errors.js";
+import {
+  conflictError,
+  serviceUnavailableError,
+  unprocessableError,
+} from "../lib/errors.js";
 
 export const RETURN_ITEM_CLASSIFICATIONS = Object.freeze({
   GOOD_RESELLABLE: "GOOD_RESELLABLE",
@@ -78,12 +85,42 @@ function getInventoryStubStore() {
   return globalThis.__revenueInventoryStubStore;
 }
 
+/**
+ * @returns {{
+ *   nextMovementId: number,
+ *   movements: Map<number, Record<string, any>>
+ * }}
+ */
+function getStockMovementsStubState() {
+  if (!globalThis.__revenueStockMovementsStubState) {
+    globalThis.__revenueStockMovementsStubState = {
+      nextMovementId: 1,
+      movements: new Map(),
+    };
+  }
+  return globalThis.__revenueStockMovementsStubState;
+}
+
 function computeAvailableQty(record) {
   return Math.max(0, record.qtyOnHand - record.qtyReserved - record.qtyHeld);
 }
 
 /**
- * Mengecek ketersediaan stok untuk daftar item [{ productId, quantity }].
+ * Menghitung stok gudang layak kirim untuk suatu SO terkonfirmasi yang sudah
+ * memegang porsi reservasi hingga sebesar `remainingSoQty` (agar reservasi milik SO
+ * tersebut tidak dikurangkan terhadap dirinya sendiri).
+ */
+function computeDispatchableQtyForOrder(record, remainingSoQty) {
+  const ownReserved = Math.min(
+    record.qtyReserved,
+    Math.max(0, Number(remainingSoQty ?? 0)),
+  );
+  const otherReserved = Math.max(0, record.qtyReserved - ownReserved);
+  return Math.max(0, record.qtyOnHand - record.qtyHeld - otherReserved);
+}
+
+/**
+ * Mengecek ketersediaan stok bebas untuk daftar item SO baru [{ productId, quantity }].
  * Rumus kanonik: qtyAvailable = qtyOnHand - qtyReserved - qtyHeld.
  * @param {Array<{ productId: number | string, quantity: number }>} items
  */
@@ -133,18 +170,69 @@ export async function checkStockAvailability(items) {
 }
 
 /**
+ * Memverifikasi ketersediaan stok siap kirim untuk sisa item pada SO berstatus
+ * `CONFIRMED` atau `PARTIALLY_DELIVERED` (`POST /api/revenue/sales-orders/[id]/verify-stock`).
+ *
+ * @param {Array<{
+ *   salesOrderItemId: number,
+ *   productId: number,
+ *   orderedQty: number,
+ *   alreadyShippedQty: number,
+ *   remainingQty: number
+ * }>} items
+ */
+export async function verifyDispatchableStock(items) {
+  assertStubModeConnected();
+  const store = getInventoryStubStore();
+
+  return items.map((item) => {
+    const record = store.get(String(item.productId));
+    const qtySystem = record ? record.qtyOnHand : 0;
+    const qtyHeld = record ? record.qtyHeld : 0;
+    const availableStock = record
+      ? computeDispatchableQtyForOrder(record, item.remainingQty)
+      : 0;
+
+    const isSufficient =
+      item.remainingQty <= 0 ? true : availableStock >= item.remainingQty;
+    const shortageQty =
+      item.remainingQty <= 0
+        ? 0
+        : Math.max(0, item.remainingQty - availableStock);
+
+    /** @type {"AVAILABLE" | "PARTIAL" | "OUT_OF_STOCK"} */
+    let availabilityResult = "OUT_OF_STOCK";
+    if (isSufficient) {
+      availabilityResult = "AVAILABLE";
+    } else if (availableStock > 0) {
+      availabilityResult = "PARTIAL";
+    }
+
+    return {
+      salesOrderItemId: item.salesOrderItemId,
+      productId: item.productId,
+      sku: record?.sku ?? null,
+      productName: record?.productName ?? null,
+      orderedQty: item.orderedQty,
+      alreadyShippedQty: item.alreadyShippedQty,
+      remainingQty: item.remainingQty,
+      availableStock,
+      qtySystem,
+      qtyHeld,
+      isSufficient,
+      shortageQty,
+      availabilityResult,
+    };
+  });
+}
+
+/**
  * Melakukan reservasi stok secara atomik untuk Sales Order.
- * @param {{
- *   soId: number | string,
- *   items: Array<{ productId: number | string, quantity: number }>,
- *   actor: { userId: string }
- * }} params
  */
 export async function reserveStock({ soId, items }) {
   assertStubModeConnected();
   const store = getInventoryStubStore();
 
-  // Fase 1: Validasi seluruh baris sebelum mutasi (atomik)
   for (const line of items) {
     const record = store.get(String(line.productId));
     if (!record) {
@@ -168,7 +256,6 @@ export async function reserveStock({ soId, items }) {
     }
   }
 
-  // Fase 2: Terapkan reservasi
   return items.map((line) => {
     const record = /** @type {any} */ (store.get(String(line.productId)));
     record.qtyReserved += line.quantity;
@@ -182,11 +269,6 @@ export async function reserveStock({ soId, items }) {
 
 /**
  * Melepaskan reservasi stok saat Sales Order dibatalkan.
- * @param {{
- *   soId: number | string,
- *   items: Array<{ productId: number | string, quantity: number }>,
- *   actor: { userId: string }
- * }} params
  */
 export async function releaseStockReservation({ items }) {
   assertStubModeConnected();
@@ -210,61 +292,191 @@ export async function releaseStockReservation({ items }) {
 }
 
 /**
- * Mengurangi stok fisik (qtyOnHand) dan reservasi (qtyReserved) saat Delivery Order dikirim.
+ * Mengurangi stok fisik (`qtyOnHand`) & reservasi (`qtyReserved`), serta mencatat `Stock_Movement` keluar (`OUT`)
+ * secara atomik ketika Delivery Order diterbitkan.
+ * Melempar `409 INSUFFICIENT_STOCK` lengkap dengan rincian seluruh item yang kurang apabila stok tidak mencukupi.
+ *
  * @param {{
- *   doId: number | string,
+ *   doId?: number | string | null,
+ *   doNumber?: string | null,
  *   soId: number | string,
- *   items: Array<{ productId: number | string, qtyShipped: number }>,
+ *   warehouseId?: number | string | null,
+ *   items: Array<{ productId: number | string, qtyShipped: number, remainingSoQty?: number }>,
  *   actor: { userId: string }
  * }} params
  */
-export async function deductStockOnDispatch({ doId, items }) {
+export async function deductStockOnDispatch({
+  doId = null,
+  doNumber = null,
+  soId,
+  warehouseId = null,
+  items,
+  actor,
+}) {
   assertStubModeConnected();
   const store = getInventoryStubStore();
+  const movementState = getStockMovementsStubState();
 
+  // Fase 1: Kumpulkan seluruh item yang stoknya kurang sebelum melakukan mutasi apa pun
+  const shortages = [];
   for (const line of items) {
     const record = store.get(String(line.productId));
-    if (!record) {
-      throw unprocessableError(
-        `Produk #${line.productId} tidak ditemukan untuk pengiriman DO #${doId}.`,
-        "PRODUCT_NOT_FOUND",
-      );
-    }
-    if (record.qtyOnHand - record.qtyHeld < line.qtyShipped) {
-      throw unprocessableError(
-        `Stok fisik layak kirim untuk produk #${line.productId} tidak mencukupi.`,
-        "INSUFFICIENT_PHYSICAL_STOCK",
-      );
+    const availableStock = record
+      ? computeDispatchableQtyForOrder(
+          record,
+          line.remainingSoQty ?? line.qtyShipped,
+        )
+      : 0;
+
+    if (!record || availableStock < line.qtyShipped) {
+      shortages.push({
+        productId: Number(line.productId),
+        sku: record?.sku ?? null,
+        requestedQty: line.qtyShipped,
+        availableStock,
+        shortageQty: line.qtyShipped - availableStock,
+      });
     }
   }
 
+  if (shortages.length > 0) {
+    const summaryText = shortages
+      .map(
+        (s) =>
+          `produk #${s.productId}${s.sku ? ` (${s.sku})` : ""} [diminta: ${s.requestedQty}, tersedia: ${s.availableStock}, kurang: ${s.shortageQty}]`,
+      )
+      .join("; ");
+
+    throw conflictError(
+      `Stok gudang tidak mencukupi untuk pengiriman: ${summaryText}.`,
+      "INSUFFICIENT_STOCK",
+      {
+        items: shortages.map(
+          (s) =>
+            `Produk #${s.productId}${s.sku ? ` (${s.sku})` : ""}: diminta ${s.requestedQty}, tersedia ${s.availableStock}, kurang ${s.shortageQty}.`,
+        ),
+      },
+    );
+  }
+
+  // Fase 2: Deduksi stok & catat Stock_Movement bertipe OUT secara atomik
+  const nowIso = new Date().toISOString();
   return items.map((line) => {
     const record = /** @type {any} */ (store.get(String(line.productId)));
+    const qtyOnHandBefore = record.qtyOnHand;
+    const qtyReservedBefore = record.qtyReserved;
+
     record.qtyOnHand -= line.qtyShipped;
     record.qtyReserved = Math.max(0, record.qtyReserved - line.qtyShipped);
-    return {
+
+    const movementId = movementState.nextMovementId++;
+    const movementCode = `SM-OUT-${String(movementId).padStart(6, "0")}`;
+
+    const movementRecord = {
+      movementId,
+      movementCode,
+      movementType: "OUT",
+      referenceType: "DELIVERY_ORDER",
+      doId: doId !== null && doId !== undefined ? Number(doId) : null,
+      doNumber: doNumber ?? null,
+      soId: Number(soId),
+      warehouseId: warehouseId !== null && warehouseId !== undefined ? String(warehouseId) : null,
       productId: record.productId,
+      sku: record.sku,
+      quantity: line.qtyShipped,
       qtyShipped: line.qtyShipped,
       unitCostMinor: record.unitCostMinor,
+      qtyOnHandBefore,
       qtyOnHandAfter: record.qtyOnHand,
+      qtyReservedBefore,
+      qtyReservedAfter: record.qtyReserved,
       qtyAvailableAfter: computeAvailableQty(record),
+      createdByUserId: actor?.userId ?? null,
+      createdAt: nowIso,
     };
+
+    movementState.movements.set(movementId, movementRecord);
+    return structuredClone(movementRecord);
   });
 }
 
 /**
- * Memproses hasil inspeksi QC retur penjualan:
- * - GOOD_RESELLABLE -> masuk kembali ke qtyOnHand (siap dijual kembali)
- * - DAMAGED / EXPIRED / SCRAP -> masuk ke qtyOnHand sekaligus dikunci di qtyHeld (karantina)
- * @param {{
- *   returnId: number | string,
- *   items: Array<{
- *     productId: number | string,
- *     quantity: number,
- *     itemClassification: "GOOD_RESELLABLE" | "DAMAGED" | "EXPIRED" | "SCRAP"
- *   }>,
- *   actor: { userId: string }
- * }} params
+ * Mengikat `doId`, `doNumber`, dan opsional `persistedMovementIds` dari DB ke entri `Stock_Movement`.
+ * @param {number[]} localMovementIds
+ * @param {{ doId: number | string, doNumber: string }} doRef
+ */
+export async function bindStockMovementsToDeliveryOrder(
+  localMovementIds,
+  { doId, doNumber },
+) {
+  assertStubModeConnected();
+  const movementState = getStockMovementsStubState();
+  const resolvedDoId = Number(doId);
+  const updated = [];
+
+  for (const id of localMovementIds ?? []) {
+    const rec = movementState.movements.get(Number(id));
+    if (rec) {
+      rec.doId = resolvedDoId;
+      rec.doNumber = String(doNumber);
+      updated.push(structuredClone(rec));
+    }
+  }
+
+  return updated;
+}
+
+/**
+ * Membatalkan (rollback penuh) deduksi stok & menghapus entri `Stock_Movement`
+ * apabila transaksi database pembuatan DO mengalami kegagalan.
+ * @param {number[]} movementIds
+ */
+export async function rollbackStockDispatch(movementIds) {
+  if (!isStubMode()) return;
+  const store = getInventoryStubStore();
+  const movementState = getStockMovementsStubState();
+
+  for (const id of movementIds ?? []) {
+    const mov = movementState.movements.get(Number(id));
+    if (!mov) continue;
+
+    const record = store.get(String(mov.productId));
+    if (record) {
+      record.qtyOnHand += mov.quantity;
+      record.qtyReserved = mov.qtyReservedBefore;
+    }
+
+    movementState.movements.delete(Number(id));
+  }
+}
+
+/**
+ * Mengambil peta daftar `Stock_Movement` berdasarkan kumpulan `doId` secara batch (O(1)).
+ * @param {Array<number | string>} doIds
+ * @returns {Promise<Map<string, Array<Record<string, any>>>>}
+ */
+export async function listStockMovementsByDoIds(doIds) {
+  assertStubModeConnected();
+  const targetSet = new Set((doIds ?? []).map((id) => String(id)));
+  /** @type {Map<string, Array<Record<string, any>>>>} */
+  const grouped = new Map();
+  if (targetSet.size === 0) return grouped;
+
+  const movementState = getStockMovementsStubState();
+  for (const mov of movementState.movements.values()) {
+    if (mov.doId === null || mov.doId === undefined) continue;
+    const key = String(mov.doId);
+    if (!targetSet.has(key)) continue;
+    const bucket = grouped.get(key) ?? [];
+    bucket.push(structuredClone(mov));
+    grouped.set(key, bucket);
+  }
+
+  return grouped;
+}
+
+/**
+ * Memproses hasil inspeksi QC retur penjualan.
  */
 export async function quarantineOrRestockReturn({ items }) {
   assertStubModeConnected();
@@ -309,15 +521,6 @@ export async function quarantineOrRestockReturn({ items }) {
 
 /**
  * Helper khusus pengujian saat mode isolasi untuk mengisi/mereset stok stub.
- * @param {Array<{
- *   productId: number,
- *   sku?: string,
- *   productName?: string,
- *   unitCostMinor?: number,
- *   qtyOnHand: number,
- *   qtyReserved?: number,
- *   qtyHeld?: number
- * }>} products
  */
 export function seedStubInventory(products) {
   if (!isStubMode()) return;

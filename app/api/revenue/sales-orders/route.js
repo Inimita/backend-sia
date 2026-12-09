@@ -1,7 +1,8 @@
 /**
  * Route Handler: `/api/revenue/sales-orders`
- * - GET  : Daftar Sales Orders terpaginasi (`{ items, total, nextCursor }`)
- * - POST : Pembuatan Sales Order baru (wajib `Idempotency-Key` & duty `sales_orders:write`)
+ * - OPTIONS : Preflight CORS (`204 No Content`)
+ * - GET     : Daftar Sales Orders terpaginasi + `customerName` & `createdByUserId` (`cycle:read`)
+ * - POST    : Pembuatan Sales Order baru (wajib `Idempotency-Key` & duty `sales_orders:write`)
  */
 
 import {
@@ -9,6 +10,7 @@ import {
   withRevenueAuth,
 } from "../../../../src/server/revenue/core-bridge/auth.bridge.js";
 import {
+  handleCorsPreflight,
   jsonResponse,
   listResponse,
   parseJsonBody,
@@ -18,16 +20,13 @@ import {
   listSalesOrders,
 } from "../../../../src/server/revenue/modules/sales-orders/sales-orders.service.js";
 
+export function OPTIONS(request) {
+  return handleCorsPreflight(request);
+}
+
 export const GET = withRevenueAuth(
   {
-    anyOfDuties: [
-      REVENUE_DUTIES.SALES_ORDERS_READ,
-      REVENUE_DUTIES.SALES_ORDERS_WRITE,
-      REVENUE_DUTIES.SALES_ORDERS_APPROVE,
-      REVENUE_DUTIES.CREDIT_MANAGE,
-      REVENUE_DUTIES.DISPATCHES_READ,
-      REVENUE_DUTIES.REVENUE_READ,
-    ],
+    duty: REVENUE_DUTIES.CYCLE_READ,
   },
   async (request) => {
     const { searchParams } = new URL(request.url);
