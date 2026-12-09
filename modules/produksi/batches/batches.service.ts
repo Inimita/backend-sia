@@ -6,6 +6,7 @@ import {
   qcActionSchema,
   storageConfirmSchema,
   hppReviewSchema,
+  hppCostsSchema,
 } from "./batches.schema";
 
 export async function getAllBatches() {
@@ -146,6 +147,24 @@ export async function confirmStorage(id: number, input: unknown) {
   return repository.findById(id);
 }
 
+export async function saveHppCosts(id: number, input: unknown) {
+  const validated = hppCostsSchema.parse(input);
+  const existing = await repository.findById(id);
+  if (!existing) throw new Error("Batch tidak ditemukan");
+  if (!existing.actual_quantity || existing.actual_quantity <= 0) {
+    throw new Error("Hasil produksi batch harus dicatat sebelum biaya HPP diinput");
+  }
+
+  await repository.upsertBiaya({
+    id_batch: id,
+    biaya_bahan_baku: validated.material_cost,
+    biaya_tkl: validated.labor_cost,
+    biaya_bop: validated.overhead_cost,
+  });
+
+  return repository.findById(id);
+}
+
 export async function reviewHpp(id: number, input: unknown) {
   const validated = hppReviewSchema.parse(input);
   const existing = await repository.findById(id);
@@ -170,6 +189,10 @@ export async function reviewHpp(id: number, input: unknown) {
     (biayaRecord.biaya_bahan_baku ?? 0) +
     (biayaRecord.biaya_tkl ?? 0) +
     (biayaRecord.biaya_bop ?? 0);
+
+  if (total <= 0) {
+    throw new Error("Total biaya produksi harus lebih dari nol");
+  }
 
   const qty = existing.actual_quantity;
 

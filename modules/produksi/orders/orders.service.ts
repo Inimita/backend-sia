@@ -1,5 +1,7 @@
 import * as repository from "./orders.repository";
+import * as batchesRepository from "../batches/batches.repository";
 import { createOrderSchema, updateOrderSchema } from "./orders.schema";
+
 
 export async function getAllOrders() {
   return repository.findAll();
@@ -32,7 +34,6 @@ export async function deleteOrder(id: string) {
 // Workflow actions
 export async function reviewMaterials(id: string, planningNote: string) {
   const existing = await repository.findById(id);
-  console.log("EXISTING ORDER:", JSON.stringify(existing)); // tambah ini
   if (!existing) throw new Error("Production order tidak ditemukan");
   if (existing.status_order !== "Kekurangan bahan") {
     throw new Error("Order tidak dalam status kekurangan bahan");
@@ -43,14 +44,74 @@ export async function reviewMaterials(id: string, planningNote: string) {
   });
 }
 
+export async function confirmMaterials(id: string, planningNote: string) {
+  const existing = await repository.findById(id);
+  if (!existing) throw new Error("Production order tidak ditemukan");
+  if (existing.status_order !== "Menunggu bahan (FPBB)") {
+    throw new Error("Order belum berada pada tahap konfirmasi bahan");
+  }
+  return repository.update(id, {
+    status_order: "Siap dirilis",
+    planning_note:
+      planningNote.trim() ||
+      "PPIC mengonfirmasi bahan tersedia dan dapat diserahkan ke produksi.",
+  });
+}
+
 export async function releaseOrder(id: string) {
   const existing = await repository.findById(id);
   if (!existing) throw new Error("Production order tidak ditemukan");
+
+  // Hindari membuat batch ganda saat pengguna mengulang request.
+const existingBatches = await batchesRepository.findByOrder(id);
+  const existingBatch = existingBatches[0];
+
+  if (existingBatch?.kode_batch) {
+    if (
+      existing.status_order !== "Dirilis ke produksi" ||
+      existing.linked_batch_number !== existingBatch.kode_batch
+    ) {
+      await repository.update(id, {
+        status_order: "Dirilis ke produksi",
+        linked_batch_number: existingBatch.kode_batch,
+        planning_note: `Order telah dirilis ke produksi dengan nomor batch ${existingBatch.kode_batch}.`,
+      });
+    }
+    return repository.findById(id);
+  }
+
   if (existing.status_order !== "Siap dirilis") {
     throw new Error("Order belum siap dirilis");
   }
-  return repository.update(id, {
+
+  // RPC database membuat batch secara atomik.
+  const rpcResult = await repository.releaseAtomically(id);
+const [createdBatch] = await batchesRepository.findByOrder(id);
+  const refreshedOrder = await repository.findById(id);
+  const rpcRow = Array.isArray(rpcResult) ? rpcResult[0] : rpcResult;
+  const rpcRecord =
+    rpcRow && typeof rpcRow === "object"
+      ? (rpcRow as Record<string, unknown>)
+      : {};
+
+  const batchNumber =
+    (typeof rpcRecord.linked_batch_number === "string" &&
+      rpcRecord.linked_batch_number) ||
+    (typeof rpcRecord.kode_batch === "string" && rpcRecord.kode_batch) ||
+    createdBatch?.kode_batch ||
+    refreshedOrder?.linked_batch_number;
+
+  if (!batchNumber || !createdBatch) {
+    throw new Error(
+      "Rilis belum dapat dipastikan: record batch tidak ditemukan. Jangan ulangi rilis sebelum memeriksa batch_produksi.",
+    );
+  }
+
+  await repository.update(id, {
     status_order: "Dirilis ke produksi",
-    planning_note: `Order telah dirilis ke produksi dengan nomor batch.`,
+    linked_batch_number: batchNumber,
+    planning_note: `Order telah dirilis ke produksi dengan nomor batch ${batchNumber}.`,
   });
+
+  return repository.findById(id);
 }

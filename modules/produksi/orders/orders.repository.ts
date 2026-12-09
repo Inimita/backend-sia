@@ -6,20 +6,29 @@ const TABLE = "production_order";
 export async function findAll() {
   const { data, error } = await supabaseAdmin
     .from(TABLE)
-    .select(
-      `
-      *,
-      rencana_produksi(
-        id_rencana,
-        periode,
-        bom(
-          id_bom,
-          versi,
-          products(product_id, product_name)
+    .select(`
+  *,
+  rencana_produksi(
+    id_rencana,
+    periode,
+    bom(
+      id_bom,
+      versi,
+      products(product_id, product_name),
+      detail_bom(
+        id_detail_bom,
+        jumlah_kebutuhan,
+        satuan,
+        bahan(
+          bahan_id,
+          nama_bahan,
+          satuan,
+          stok_saat_ini
         )
       )
-    `
     )
+  )
+`)
     .order("tanggal_order", { ascending: false });
 
   if (error) throw error;
