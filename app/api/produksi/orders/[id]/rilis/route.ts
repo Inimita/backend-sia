@@ -1,5 +1,6 @@
 
 import { NextRequest, NextResponse } from "next/server";
+import { requireAuthorization } from "@/lib/auth/authorize";
 import * as service from "@/modules/produksi/orders/orders.service";
 
 type Params = {
@@ -11,6 +12,9 @@ export async function POST(
   request: NextRequest,
   { params }: Params,
 ) {
+  const auth = await requireAuthorization("produksi", "production_orders:write");
+  if (!auth.authorized) return auth.response;
+
   try {
     const { id } = await params;
 

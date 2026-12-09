@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requireAuthorization } from "@/lib/auth/authorize";
 import * as service from "@/modules/produksi/batches/batches.service";
 
 type Params = { params: Promise<{ id: string }> };
@@ -6,6 +7,9 @@ type Params = { params: Promise<{ id: string }> };
 // PATCH /api/produksi/batches/[id]/hpp
 // Body: { controller_note: string }
 export async function PATCH(request: NextRequest, { params }: Params) {
+  const auth = await requireAuthorization("produksi", "production_costs:review");
+  if (!auth.authorized) return auth.response;
+
   try {
     const { id } = await params;
     const body = await request.json();
