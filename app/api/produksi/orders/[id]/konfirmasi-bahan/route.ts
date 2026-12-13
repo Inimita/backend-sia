@@ -5,9 +5,9 @@ import * as service from "@/modules/produksi/orders/orders.service";
 type Params = { params: Promise<{ id: string }> };
 
 // POST /api/produksi/orders/[id]/konfirmasi-bahan
-// PPIC confirms warehouse material availability and handover to production.
+// Warehouse (Pengeluaran, requests:verify) confirms material availability (ACC FPBB) and handover to production.
 export async function POST(request: NextRequest, { params }: Params) {
-  const auth = await requireAuthorization("produksi", "ppic:manage");
+  const auth = await requireAuthorization("pengeluaran", "requests:verify");
   if (!auth.authorized) return auth.response;
 
   try {

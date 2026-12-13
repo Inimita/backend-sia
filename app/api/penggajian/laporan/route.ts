@@ -1,22 +1,27 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ZodError } from "zod";
+import { requireAuthorization } from "@/lib/auth/authorize";
 import * as jurnalService from "@/modules/penggajian/jurnal/jurnal.service";
 
 export async function GET(req: NextRequest) {
+  const auth = await requireAuthorization("penggajian", "cycle:read");
+  if (!auth.authorized) {
+    return auth.response;
+  }
+
   try {
     const { searchParams } = new URL(req.url);
     const params = Object.fromEntries(searchParams.entries());
 
     const data = await jurnalService.getAllLaporan(
-      Object.keys(params).length > 0 ? (params as any) : undefined
+      Object.keys(params).length > 0 ? params : undefined
     );
 
     return NextResponse.json({ data }, { status: 200 });
-  } catch (err: any) {
-    return NextResponse.json(
-      { error: err.message || "Gagal mengambil laporan penggajian" },
-      { status: 500 }
-    );
+  } catch (err: unknown) {
+    const message =
+      err instanceof Error ? err.message : "Gagal mengambil laporan penggajian";
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }
 
@@ -25,16 +30,15 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const data = await jurnalService.createLaporan(body);
     return NextResponse.json({ data }, { status: 201 });
-  } catch (err: any) {
+  } catch (err: unknown) {
     if (err instanceof ZodError) {
       return NextResponse.json(
         { error: "Validasi gagal", details: err.flatten() },
         { status: 400 }
       );
     }
-    return NextResponse.json(
-      { error: err.message || "Gagal membuat laporan penggajian" },
-      { status: 400 }
-    );
+    const message =
+      err instanceof Error ? err.message : "Gagal membuat laporan penggajian";
+    return NextResponse.json({ error: message }, { status: 400 });
   }
 }

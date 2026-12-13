@@ -289,6 +289,8 @@ export async function createInvoiceAtomicTx({
   subtotalMinor,
   discountTotalMinor,
   dppMinor,
+  dppNilaiLainMinor,
+  idTarifPpn,
   taxRateBps,
   taxAmountMinor,
   grandTotalMinor,
@@ -302,10 +304,14 @@ export async function createInvoiceAtomicTx({
   const subtotalNum = minorToNumericString(subtotalMinor, "subtotal");
   const discountNum = minorToNumericString(discountTotalMinor, "discountTotal");
   const dppNum = minorToNumericString(dppMinor, "dpp");
+  const dppNilaiLainNum =
+    dppNilaiLainMinor !== undefined && dppNilaiLainMinor !== null
+      ? minorToNumericString(dppNilaiLainMinor, "dppNilaiLain")
+      : null;
   const ppnNum = minorToNumericString(taxAmountMinor, "taxAmount");
   const grandTotalNum = minorToNumericString(grandTotalMinor, "grandTotal");
 
-  const rpcPayload = {
+  const baseRpcPayload = {
     p_so_id: Number(salesOrderId),
     p_do_ids: deliveryOrderIds,
     p_invoice_number: invoiceNumber,
@@ -328,7 +334,16 @@ export async function createInvoiceAtomicTx({
     })),
   };
 
-  const rpcRes = await supabase.rpc("rev_create_invoice_tx", rpcPayload);
+  let rpcRes = await supabase.rpc("rev_create_invoice_tx", {
+    ...baseRpcPayload,
+    p_dpp_nilai_lain: dppNilaiLainNum,
+    p_id_tarif_ppn: idTarifPpn ?? null,
+  });
+
+  if (rpcRes.error && isMissingRpcFunctionError(rpcRes.error)) {
+    // Kompatibel jika DB masih memakai signature 16-parameter sebelum migration 018
+    rpcRes = await supabase.rpc("rev_create_invoice_tx", baseRpcPayload);
+  }
 
   if (!rpcRes.error) {
     const invoiceId = Number(rpcRes.data?.invoice_id);
@@ -339,6 +354,8 @@ export async function createInvoiceAtomicTx({
       customerName,
       linkedDos,
       issuedAt: issuedAtIso,
+      dppNilaiLainMinor,
+      idTarifPpn,
       taxRateBps,
       notes: notes ?? null,
       createdByUserId: actorUserId,
@@ -705,4 +722,35 @@ export async function findInvoicesPage({
     rows: dataRes.data ?? [],
     total: countRes.count ?? 0,
   };
+}
+
+export async function cancelInvoiceByIdTx(invoiceId, reason) {
+  const supabase = getSupabaseAdmin();
+  const rpcRes = await supabase.rpc("rev_cancel_invoice_tx", {
+    p_invoice_id: Number(invoiceId),
+    p_alasan: reason,
+  });
+
+  if (!rpcRes.error) {
+    return rpcRes.data;
+  }
+
+  if (!isMissingRpcFunctionError(rpcRes.error)) {
+    throw mapInvoiceRpcError(rpcRes.error);
+  }
+
+  const { data, error } = await supabase
+    .from("invoices")
+    .update({
+      invoice_status: "CANCELLED",
+      notes: reason,
+    })
+    .eq("invoice_id", Number(invoiceId))
+    .select("*")
+    .single();
+
+  if (error) {
+    throw mapDatabaseError(error);
+  }
+  return data;
 }

@@ -52,11 +52,13 @@ import {
   persistInvoiceCoreSyncResult,
 } from "./invoices.repository.js";
 import {
+  cancelPPNKeluaranForInvoice,
+  resolveTarifDanHitungPPNKeluaran,
+} from "@/modules/perpajakan/ppn/ppn.service";
+import {
   createInvoiceBodySchema,
   formatTaxBpsAsPercent,
-  getConfiguredDefaultTaxRateBps,
   listInvoicesQuerySchema,
-  parseTaxRatePercentToBps,
   threeWayMatchBodySchema,
 } from "./invoices.schema.js";
 
@@ -98,17 +100,6 @@ function resolveIssuedDates(rawIssuedAt) {
     issuedAtIso: parsed.toISOString(),
     invoiceDate: getJakartaToday(parsed),
   };
-}
-
-function resolveTaxRateBps(input) {
-  if (input.taxRateBps !== undefined) {
-    return input.taxRateBps;
-  }
-  if (input.taxRate !== undefined) {
-    const parsed = parseTaxRatePercentToBps(input.taxRate);
-    if (parsed !== null) return parsed;
-  }
-  return getConfiguredDefaultTaxRateBps();
 }
 
 /**
@@ -372,7 +363,17 @@ async function evaluateThreeWayMatchAndPricing(validatedInput) {
     );
   }
 
-  // 5. Kalkulasi deterministik `BigInt` untuk subtotal, alokasi diskon proporsional SO, DPP, PPN, & grandTotal
+  // 5. Hitung tanggal terbit invoice terlebih dahulu untuk lookup tarif PPN aktif pada tanggal tersebut
+  const customerRel = Array.isArray(ctx.soRow.customers)
+    ? ctx.soRow.customers[0]
+    : ctx.soRow.customers;
+  const paymentTermDays = Number(customerRel?.payment_term_days ?? 0);
+  const { issuedAtIso, invoiceDate } = resolveIssuedDates(
+    validatedInput.issuedAt,
+  );
+  const dueDate = addCalendarDays(invoiceDate, paymentTermDays);
+
+  // 6. Kalkulasi deterministik `BigInt` untuk subtotal, alokasi diskon proporsional SO, DPP komersial, DPP Nilai Lain (11/12), PPN (tarif aktif master), & grandTotal
   const matchedItems = [];
   for (const [productId, quantity] of signedDoQtyByProduct.entries()) {
     const soItem = /** @type {any} */ (soDetailByProduct.get(productId));
@@ -431,21 +432,11 @@ async function evaluateThreeWayMatchAndPricing(validatedInput) {
     "discountTotal",
   );
   const dppMinor = subMinor(subtotalMinor, discountTotalMinor);
-  const dppBig = toMinorBigInt(dppMinor, "dpp");
 
-  const taxRateBps = resolveTaxRateBps(validatedInput);
-  const taxAmountBig = (dppBig * BigInt(taxRateBps) + 5000n) / 10000n;
-  const taxAmountMinor = fromMinorBigIntToSafeInt(taxAmountBig, "taxAmount");
-  const grandTotalMinor = addMinor(dppMinor, taxAmountMinor);
-
-  const customerRel = Array.isArray(ctx.soRow.customers)
-    ? ctx.soRow.customers[0]
-    : ctx.soRow.customers;
-  const paymentTermDays = Number(customerRel?.payment_term_days ?? 0);
-  const { issuedAtIso, invoiceDate } = resolveIssuedDates(
-    validatedInput.issuedAt,
-  );
-  const dueDate = addCalendarDays(invoiceDate, paymentTermDays);
+  const hasilPpn = await resolveTarifDanHitungPPNKeluaran({
+    invoiceDate,
+    dppKomersialMinor: dppMinor,
+  });
 
   const linkedDos = orderedRequestedDos.map((d) => ({
     doId: Number(d.do_id),
@@ -470,10 +461,14 @@ async function evaluateThreeWayMatchAndPricing(validatedInput) {
     subtotalMinor,
     discountTotalMinor,
     dppMinor,
-    taxRateBps,
-    taxRate: formatTaxBpsAsPercent(taxRateBps),
-    taxAmountMinor,
-    grandTotalMinor,
+    dppKomersialMinor: hasilPpn.dppKomersialMinor,
+    dppNilaiLainMinor: hasilPpn.dppNilaiLainMinor,
+    idTarifPpn: hasilPpn.idTarifPpn,
+    skemaDpp: hasilPpn.skemaDpp,
+    taxRateBps: hasilPpn.tarifBps,
+    taxRate: formatTaxBpsAsPercent(hasilPpn.tarifBps),
+    taxAmountMinor: hasilPpn.taxAmountMinor,
+    grandTotalMinor: hasilPpn.grandTotalMinor,
     matchedItems,
   };
 }
@@ -502,6 +497,10 @@ export async function previewThreeWayMatch(rawBody) {
     subtotal: evaluated.subtotalMinor,
     discountTotal: evaluated.discountTotalMinor,
     dpp: evaluated.dppMinor,
+    dppKomersial: evaluated.dppKomersialMinor,
+    dppNilaiLain: evaluated.dppNilaiLainMinor,
+    idTarifPpn: evaluated.idTarifPpn,
+    skemaDpp: evaluated.skemaDpp,
     taxRateBps: evaluated.taxRateBps,
     taxRate: evaluated.taxRate,
     taxAmount: evaluated.taxAmountMinor,
@@ -553,6 +552,8 @@ export async function createCustomerInvoice(
     subtotalMinor: evaluated.subtotalMinor,
     discountTotalMinor: evaluated.discountTotalMinor,
     dppMinor: evaluated.dppMinor,
+    dppNilaiLainMinor: evaluated.dppNilaiLainMinor,
+    idTarifPpn: evaluated.idTarifPpn,
     taxRateBps: evaluated.taxRateBps,
     taxAmountMinor: evaluated.taxAmountMinor,
     grandTotalMinor: evaluated.grandTotalMinor,
@@ -691,4 +692,42 @@ export async function getInvoiceDetail(rawId) {
     metaOverlay: getInvoiceExtendedMetaOverlay(invoiceId),
     includeFullDetail: true,
   });
+}
+
+export async function cancelCustomerInvoice(rawId, reason, actor) {
+  const invoiceId = validateBigIntPathParam(rawId, "id");
+  const detail = await getInvoiceDetail(invoiceId);
+
+  if (detail.invoiceStatus === "CANCELLED") {
+    throw conflictError(
+      `Invoice ${detail.invoiceNumber} sudah berstatus CANCELLED.`,
+      "INVOICE_ALREADY_CANCELLED",
+    );
+  }
+  if (detail.paidAmount > 0 || detail.invoiceStatus === "PAID") {
+    throw conflictError(
+      `Invoice ${detail.invoiceNumber} sudah memiliki pembayaran sehingga harus diproses melalui retur / credit note.`,
+      "INVOICE_HAS_PAYMENTS",
+    );
+  }
+
+  const alasan = String(reason ?? "").trim() || "Pembatalan invoice";
+  const { cancelInvoiceByIdTx } = await import("./invoices.repository.js");
+  await cancelInvoiceByIdTx(invoiceId, alasan);
+  await cancelPPNKeluaranForInvoice({
+    invoiceId: Number(invoiceId),
+    alasan,
+  });
+
+  await appendAuditLog({
+    actor,
+    action: "CUSTOMER_INVOICE_CANCELLED",
+    entityType: "invoices",
+    entityId: detail.id,
+    before: detail,
+    after: { ...detail, invoiceStatus: "CANCELLED", status: "CANCELLED" },
+    metadata: { alasan },
+  });
+
+  return getInvoiceDetail(invoiceId);
 }

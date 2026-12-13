@@ -9,10 +9,7 @@ import {
   numericStringToMinorBigInt,
 } from "../../core-bridge/money.bridge.js";
 import { getJakartaToday, toUtcIsoTimestamp } from "../../lib/dates.js";
-import {
-  formatTaxBpsAsPercent,
-  getConfiguredDefaultTaxRateBps,
-} from "./invoices.schema.js";
+import { formatTaxBpsAsPercent } from "./invoices.schema.js";
 
 function unwrapSingleRelation(rel) {
   if (!rel) return null;
@@ -156,7 +153,18 @@ export function mapInvoiceToDto({
   const taxRateBps =
     invoiceRow.tax_rate_bps !== undefined && invoiceRow.tax_rate_bps !== null
       ? Number(invoiceRow.tax_rate_bps)
-      : (metaOverlay?.taxRateBps ?? getConfiguredDefaultTaxRateBps());
+      : (metaOverlay?.taxRateBps ?? 1200);
+
+  const dppNilaiLainMinor =
+    invoiceRow.dpp_nilai_lain !== undefined && invoiceRow.dpp_nilai_lain !== null
+      ? numericStringToMinor(invoiceRow.dpp_nilai_lain, "dppNilaiLain")
+      : (metaOverlay?.dppNilaiLainMinor ??
+        Math.round((dppMinor * 11) / 12));
+
+  const idTarifPpn =
+    invoiceRow.id_tarif_ppn !== undefined && invoiceRow.id_tarif_ppn !== null
+      ? Number(invoiceRow.id_tarif_ppn)
+      : (metaOverlay?.idTarifPpn ?? null);
 
   const todayJakarta = getJakartaToday();
   const isOpenStatus =
@@ -214,6 +222,9 @@ export function mapInvoiceToDto({
     discountTotal: discountTotalMinor,
     discountAmount: discountTotalMinor,
     dpp: dppMinor,
+    dppKomersial: dppMinor,
+    dppNilaiLain: dppNilaiLainMinor,
+    idTarifPpn,
     taxRateBps,
     taxRate: formatTaxBpsAsPercent(taxRateBps),
     taxAmount: taxAmountMinor,

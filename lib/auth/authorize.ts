@@ -233,3 +233,54 @@ export async function requireAuthenticatedKaryawan(): Promise<AuthenticatedKarya
     id_karyawan: karyawan.id_karyawan,
   };
 }
+
+// Memastikan pengguna login dan aktif untuk akses baca lintas siklus (Buku Besar & Pajak)
+export async function requireAuthenticatedUser() {
+  const supabase = await createClient();
+
+  const {
+    data: { user },
+    error,
+  } = await supabase.auth.getUser();
+
+  if (error || !user) {
+    return {
+      authorized: false as const,
+      response: NextResponse.json(
+        {
+          success: false,
+          message: "Unauthorized. Silakan login terlebih dahulu.",
+        },
+        { status: 401 }
+      ),
+    };
+  }
+
+  const { data: appUser, error: userError } = await supabaseAdmin
+    .from("users")
+    .select("id_user, id_role, is_active")
+    .eq("auth_user_id", user.id)
+    .maybeSingle();
+
+  if (userError) throw userError;
+
+  if (!appUser || !appUser.is_active) {
+    return {
+      authorized: false as const,
+      response: NextResponse.json(
+        {
+          success: false,
+          message: "Akun tidak ditemukan atau tidak aktif.",
+        },
+        { status: 403 }
+      ),
+    };
+  }
+
+  return {
+    authorized: true as const,
+    authUserId: user.id,
+    id_user: appUser.id_user,
+    id_role: appUser.id_role,
+  };
+}
