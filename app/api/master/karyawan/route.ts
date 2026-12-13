@@ -6,7 +6,7 @@ import { supabaseAdmin } from "@/lib/supabase/admin";
 export async function GET() {
   const auth = await requireAuthorization(
     "penggajian",
-    "employees:write"
+    "cycle:read"
   );
 
   if (!auth.authorized) {

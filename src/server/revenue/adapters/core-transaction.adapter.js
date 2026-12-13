@@ -43,6 +43,10 @@ function isMissingCoreTableError(err) {
  * @param {Record<string, any>} invoiceDto
  */
 export function buildCoreTransactionAndTaxPayload(invoiceDto) {
+  const dppKomersialMinor = invoiceDto.dppKomersial ?? invoiceDto.dpp;
+  const dppNilaiLainMinor =
+    invoiceDto.dppNilaiLain ?? Math.round((dppKomersialMinor * 11) / 12);
+
   const transaksiPayload = {
     siklus: "pendapatan",
     jenis_transaksi: "CUSTOMER_INVOICE",
@@ -57,7 +61,8 @@ export function buildCoreTransactionAndTaxPayload(invoiceDto) {
     mata_uang: "IDR",
     subtotal_minor: invoiceDto.subtotal,
     diskon_minor: invoiceDto.discountTotal,
-    dpp_minor: invoiceDto.dpp,
+    dpp_minor: dppKomersialMinor,
+    dpp_nilai_lain_minor: dppNilaiLainMinor,
     ppn_minor: invoiceDto.taxAmount,
     total_minor: invoiceDto.grandTotal,
     subtotal_numeric: minorToNumericString(invoiceDto.subtotal, "subtotal"),
@@ -65,7 +70,11 @@ export function buildCoreTransactionAndTaxPayload(invoiceDto) {
       invoiceDto.discountTotal,
       "discountTotal",
     ),
-    dpp_numeric: minorToNumericString(invoiceDto.dpp, "dpp"),
+    dpp_numeric: minorToNumericString(dppKomersialMinor, "dpp"),
+    dpp_nilai_lain_numeric: minorToNumericString(
+      dppNilaiLainMinor,
+      "dppNilaiLain",
+    ),
     ppn_numeric: minorToNumericString(invoiceDto.taxAmount, "taxAmount"),
     total_numeric: minorToNumericString(invoiceDto.grandTotal, "grandTotal"),
     status_pembayaran: "UNPAID",
@@ -74,15 +83,20 @@ export function buildCoreTransactionAndTaxPayload(invoiceDto) {
 
   const perhitunganPajakPayload = {
     siklus: "pendapatan",
+    id_invoice: invoiceDto.invoiceId ?? invoiceDto.id,
+    id_jenis_pajak: 1,
+    id_tarif: invoiceDto.idTarifPpn ?? 1,
     jenis_pajak: "PPN_KELUARAN",
     referensi_dokumen: invoiceDto.invoiceNumber,
     efaktur_number: invoiceDto.efakturNumber ?? null,
     tanggal_pajak: invoiceDto.invoiceDate,
     tarif_bps: invoiceDto.taxRateBps,
     tarif_persen: invoiceDto.taxRate,
-    dpp_minor: invoiceDto.dpp,
+    dpp_komersial_minor: dppKomersialMinor,
+    dpp_minor: dppNilaiLainMinor,
     nilai_pajak_minor: invoiceDto.taxAmount,
-    dpp_numeric: minorToNumericString(invoiceDto.dpp, "dpp"),
+    dpp_komersial_numeric: minorToNumericString(dppKomersialMinor, "dpp"),
+    dpp_numeric: minorToNumericString(dppNilaiLainMinor, "dppNilaiLain"),
     nilai_pajak_numeric: minorToNumericString(
       invoiceDto.taxAmount,
       "taxAmount",
@@ -184,15 +198,75 @@ export async function syncInvoiceToCoreTransaction(invoiceDto, context = {}) {
   // Mode "active" (non-blocking) atau "strict" (blocking)
   try {
     const supabase = getSupabaseAdmin();
+    const invoiceId = Number(structuredPayload.perhitungan_pajak.id_invoice);
+    const deskripsiTrx = `Customer Invoice ${structuredPayload.transaksi.nomor_dokumen} (${structuredPayload.transaksi.customer_name ?? "-"})`;
+    const keteranganPajak = `PPN Keluaran ${structuredPayload.perhitungan_pajak.referensi_dokumen} (Tarif ${structuredPayload.perhitungan_pajak.tarif_persen}%)`;
+
+    // Utamakan RPC atomik rev_sync_invoice_tax_tx (transaksi + perhitungan_pajak dalam satu transaksi)
+    const rpcRes = await supabase.rpc("rev_sync_invoice_tax_tx", {
+      p_id_invoice: invoiceId,
+      p_id_jenis_pajak: structuredPayload.perhitungan_pajak.id_jenis_pajak,
+      p_id_tarif: structuredPayload.perhitungan_pajak.id_tarif,
+      p_tanggal: structuredPayload.perhitungan_pajak.tanggal_pajak,
+      p_deskripsi: deskripsiTrx,
+      p_nilai_transaksi: structuredPayload.transaksi.total_numeric,
+      p_dpp_komersial: structuredPayload.perhitungan_pajak.dpp_komersial_numeric,
+      p_dpp_nilai_lain: structuredPayload.perhitungan_pajak.dpp_numeric,
+      p_jumlah_pajak: structuredPayload.perhitungan_pajak.nilai_pajak_numeric,
+      p_keterangan: keteranganPajak,
+    });
+
+    if (!rpcRes.error) {
+      const rpcStatus = rpcRes.data?.status ?? "SYNCED";
+      return {
+        mode,
+        status: rpcStatus,
+        synced: true,
+        journalId: stubJournalId,
+        coreTransactionRecord: rpcRes.data ?? null,
+        targetTables: ["transaksi", "perhitungan_pajak"],
+        payload: structuredPayload,
+      };
+    }
+
+    const isRpcMissing =
+      String(rpcRes.error.code ?? "") === "PGRST202" ||
+      String(rpcRes.error.message ?? "").toLowerCase().includes("rev_sync_invoice_tax_tx");
+    if (!isRpcMissing) {
+      throw rpcRes.error;
+    }
+
+    // Fallback idempoten bila RPC rev_sync_invoice_tax_tx belum diterapkan (pra-migration 018)
+    const { data: existingTax, error: existingTaxErr } = await supabase
+      .from("perhitungan_pajak")
+      .select("id_perhitungan, id_transaksi, status_perhitungan")
+      .eq("id_invoice", invoiceId)
+      .eq("id_jenis_pajak", 1)
+      .eq("status_perhitungan", "Calculated")
+      .maybeSingle();
+
+    if (existingTaxErr) throw existingTaxErr;
+    if (existingTax) {
+      return {
+        mode,
+        status: "ALREADY_SYNCED",
+        synced: true,
+        journalId: stubJournalId,
+        coreTransactionRecord: existingTax,
+        targetTables: ["transaksi", "perhitungan_pajak"],
+        payload: structuredPayload,
+      };
+    }
 
     const { data: trxRow, error: trxErr } = await supabase
       .from("transaksi")
       .insert({
         siklus: structuredPayload.transaksi.siklus,
         jenis_transaksi: structuredPayload.transaksi.jenis_transaksi,
-        nomor_dokumen: structuredPayload.transaksi.nomor_dokumen,
         tanggal_transaksi: structuredPayload.transaksi.tanggal_transaksi,
-        total_nominal: structuredPayload.transaksi.total_numeric,
+        deskripsi: deskripsiTrx,
+        nilai_transaksi: structuredPayload.transaksi.total_numeric,
+        status_transaksi: "Posted",
       })
       .select("*")
       .maybeSingle();
@@ -200,10 +274,16 @@ export async function syncInvoiceToCoreTransaction(invoiceDto, context = {}) {
     if (trxErr) throw trxErr;
 
     const { error: taxErr } = await supabase.from("perhitungan_pajak").insert({
-      jenis_pajak: structuredPayload.perhitungan_pajak.jenis_pajak,
-      referensi_dokumen: structuredPayload.perhitungan_pajak.referensi_dokumen,
-      dpp: structuredPayload.perhitungan_pajak.dpp_numeric,
-      nilai_pajak: structuredPayload.perhitungan_pajak.nilai_pajak_numeric,
+      id_transaksi: trxRow?.id_transaksi ?? null,
+      id_invoice: invoiceId,
+      id_jenis_pajak: structuredPayload.perhitungan_pajak.id_jenis_pajak,
+      id_tarif: structuredPayload.perhitungan_pajak.id_tarif,
+      dpp_komersial: structuredPayload.perhitungan_pajak.dpp_komersial_numeric,
+      dasar_pengenaan_pajak: structuredPayload.perhitungan_pajak.dpp_numeric,
+      jumlah_pajak: structuredPayload.perhitungan_pajak.nilai_pajak_numeric,
+      tanggal_perhitungan: structuredPayload.perhitungan_pajak.tanggal_pajak,
+      status_perhitungan: "Calculated",
+      keterangan: keteranganPajak,
     });
 
     if (taxErr) throw taxErr;

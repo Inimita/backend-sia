@@ -20,21 +20,9 @@ export const INVOICE_DB_STATUS_VALUES = Object.freeze([
   "CANCELLED",
 ]);
 
-/** Default tarif PPN Indonesia 11.00% = 1100 basis points */
-export const DEFAULT_PPN_BPS = 1100;
-
 const POSITIVE_DIGITS_REGEX = /^\d+$/;
 const RATE_PERCENT_REGEX = /^(\d{1,3})(?:\.(\d{1,2}))?$/;
 const MAX_POSTGRES_BIGINT = 9223372036854775807n;
-
-export function getConfiguredDefaultTaxRateBps() {
-  const raw = process.env.REVENUE_DEFAULT_PPN_BPS;
-  if (typeof raw === "string" && POSITIVE_DIGITS_REGEX.test(raw.trim())) {
-    const val = Number(raw.trim());
-    if (val >= 0 && val <= 10000) return val;
-  }
-  return DEFAULT_PPN_BPS;
-}
 
 /**
  * Mengonversi basis points integer (`0..10000`) ke string persentase 2 desimal (`"11.00"`).
