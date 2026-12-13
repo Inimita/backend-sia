@@ -102,6 +102,113 @@ export async function findByKaryawanAndPeriode(
   return data;
 }
 
+export async function createAtomic(
+  input: {
+    id_karyawan: number;
+    id_evaluasi?: number | null;
+    user_id?: number | null;
+    bulan_periode: number;
+    tahun_periode: number;
+    gaji_pokok: number;
+    total_tunjangan: number;
+    upah_lembur: number;
+    total_potongan: number;
+    gaji_kotor: number;
+    gaji_bersih: number;
+    status?: PayrollStatus;
+  },
+  tunjanganItems: Array<{ jenis: string; jumlah: number }>,
+  potonganItems: Array<{
+    jenis: string;
+    keterangan?: string | null;
+    jumlah: number;
+  }>
+) {
+  const { data: rpcId, error: rpcError } = await supabaseAdmin.rpc(
+    "create_penggajian_atomic",
+    {
+      p_id_karyawan: input.id_karyawan,
+      p_id_evaluasi: input.id_evaluasi ?? null,
+      p_user_id: input.user_id ?? null,
+      p_bulan_periode: input.bulan_periode,
+      p_tahun_periode: input.tahun_periode,
+      p_gaji_pokok: input.gaji_pokok,
+      p_total_tunjangan: input.total_tunjangan,
+      p_upah_lembur: input.upah_lembur,
+      p_total_potongan: input.total_potongan,
+      p_gaji_kotor: input.gaji_kotor,
+      p_gaji_bersih: input.gaji_bersih,
+      p_status: input.status ?? "Draft_HRD",
+      p_tunjangan: tunjanganItems,
+      p_potongan: potonganItems,
+    }
+  );
+
+  // Jika RPC transaksi atomik tersedia di DB, gunakan langsung hasilnya.
+  if (!rpcError && rpcId) {
+    return { id_penggajian: Number(rpcId) };
+  }
+
+  // Jika RPC belum dimigrasi (PGRST202 / 42883), gunakan fallback dengan kompensasi rollback.
+  const rpcNotFound =
+    rpcError &&
+    (rpcError.code === "PGRST202" ||
+      rpcError.code === "42883" ||
+      rpcError.message?.includes("create_penggajian_atomic"));
+
+  if (rpcError && !rpcNotFound) {
+    throw rpcError;
+  }
+
+  const created = await create(input);
+  try {
+    if (tunjanganItems.length > 0) {
+      await insertTunjangan(
+        tunjanganItems.map((t) => ({
+          id_penggajian: created.id_penggajian,
+          jenis: t.jenis,
+          jumlah: t.jumlah,
+        }))
+      );
+    }
+
+    if (potonganItems.length > 0) {
+      await insertPotongan(
+        potonganItems.map((p) => ({
+          id_penggajian: created.id_penggajian,
+          jenis: p.jenis,
+          keterangan: p.keterangan ?? null,
+          jumlah: p.jumlah,
+        }))
+      );
+    }
+
+    return created;
+  } catch (err) {
+    // Rollback kompensasi agar tidak ada record penggajian setengah jadi.
+    await remove(created.id_penggajian).catch(() => {});
+    throw err;
+  }
+}
+
+export async function deletePotonganByIds(ids: number[]) {
+  if (ids.length === 0) return;
+  const { error } = await supabaseAdmin
+    .from("potongan")
+    .delete()
+    .in("id_potongan", ids);
+  if (error) throw error;
+}
+
+export async function deleteTunjanganByIds(ids: number[]) {
+  if (ids.length === 0) return;
+  const { error } = await supabaseAdmin
+    .from("tunjangan")
+    .delete()
+    .in("id_tunjangan", ids);
+  if (error) throw error;
+}
+
 export async function create(input: {
   id_karyawan: number;
   id_evaluasi?: number | null;
