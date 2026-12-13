@@ -12,12 +12,18 @@ import type { PayrollStatus } from "./payroll.types";
 import {
   hitungPPh21Bulanan,
   hitungPPh21MasaTerakhir,
+  type KondisiKewajibanSubjektif,
 } from "@/modules/perpajakan/pph21/pph21.service";
 import {
   findHistoriPPh21Tahunan,
   JENIS_PENGEMBALIAN_PPH21,
 } from "@/modules/perpajakan/pph21/pph21.repository";
 import { isJenisPotonganPPh21 } from "@/modules/perpajakan/pph21/pph21.utils";
+import {
+  hitungKomponenBPJS,
+  isJenisPotonganBPJSOtomatis,
+  type KomponenBPJSResult,
+} from "@/modules/penggajian/bpjs/bpjs.service";
 
 const JENIS_PPH21 = "PPh Pasal 21";
 
@@ -52,18 +58,77 @@ function isTanggalKeluarDiPeriode(
   return Number(tahunStr) === tahunPeriode && Number(bulanStr) === bulanPeriode;
 }
 
+function validasiKondisiKewajibanSubjektif(params: {
+  karyawan: {
+    tanggal_masuk?: string | null;
+    tanggal_keluar?: string | null;
+    status_kewajiban_subjektif?: KondisiKewajibanSubjektif | null;
+  };
+  tahunPeriode: number;
+  bulanPeriode: number;
+  isBerhenti: boolean;
+  requested: KondisiKewajibanSubjektif;
+}): KondisiKewajibanSubjektif {
+  const { karyawan, tahunPeriode, bulanPeriode, isBerhenti, requested } = params;
+
+  if (
+    karyawan.status_kewajiban_subjektif &&
+    karyawan.status_kewajiban_subjektif !== requested
+  ) {
+    throw new Error(
+      `Kondisi kewajiban subjektif (${requested}) tidak sesuai dengan data induk karyawan (${karyawan.status_kewajiban_subjektif}).`
+    );
+  }
+
+  if (requested === "MULAI_SETELAH_JANUARI") {
+    if (
+      !karyawan.tanggal_masuk ||
+      !/^\d{4}-\d{2}-\d{2}/.test(karyawan.tanggal_masuk)
+    ) {
+      throw new Error(
+        "MULAI_SETELAH_JANUARI memerlukan tanggal_masuk karyawan yang valid pada data induk."
+      );
+    }
+    const [tahunMasukStr, bulanMasukStr] = karyawan.tanggal_masuk.split("-");
+    const tahunMasuk = Number(tahunMasukStr);
+    const bulanMasuk = Number(bulanMasukStr);
+    if (tahunMasuk !== tahunPeriode || bulanMasuk <= 1) {
+      throw new Error(
+        "MULAI_SETELAH_JANUARI hanya berlaku jika tanggal_masuk karyawan berada di tahun pajak berjalan setelah bulan Januari."
+      );
+    }
+  }
+
+  if (requested === "BERAKHIR_SEBELUM_DESEMBER") {
+    const keluarDiPeriode =
+      isBerhenti ||
+      isTanggalKeluarDiPeriode(karyawan.tanggal_keluar, tahunPeriode, bulanPeriode);
+    if (bulanPeriode >= 12 || !keluarDiPeriode) {
+      throw new Error(
+        "BERAKHIR_SEBELUM_DESEMBER hanya berlaku pada masa pajak karyawan berhenti bekerja sebelum bulan Desember."
+      );
+    }
+  }
+
+  return karyawan.status_kewajiban_subjektif ?? requested;
+}
+
 async function hitungKomponenPPh21UntukPeriode(params: {
   id_karyawan: number;
   karyawan: {
     status_ptkp: string | null;
     tanggal_masuk?: string | null;
     tanggal_keluar?: string | null;
+    status_kewajiban_subjektif?: KondisiKewajibanSubjektif | null;
   };
   bulan_periode: number;
   tahun_periode: number;
   penghasilanBrutoBulanIni: number;
   iuranPensiunSetahun?: number;
+  iuranJhtJpBulanIni?: number;
+  premiBpjsObjekBulanIni?: number;
   is_karyawan_berhenti?: boolean;
+  kondisiKewajibanSubjektif?: KondisiKewajibanSubjektif;
 }) {
   const {
     id_karyawan,
@@ -72,7 +137,10 @@ async function hitungKomponenPPh21UntukPeriode(params: {
     tahun_periode,
     penghasilanBrutoBulanIni,
     iuranPensiunSetahun = 0,
+    iuranJhtJpBulanIni = 0,
+    premiBpjsObjekBulanIni = 0,
     is_karyawan_berhenti = false,
+    kondisiKewajibanSubjektif = "SUBJEK_PAJAK_PENUH",
   } = params;
 
   const paddedMonth = String(bulan_periode).padStart(2, "0");
@@ -101,6 +169,9 @@ async function hitungKomponenPPh21UntukPeriode(params: {
                 `Kategori TER: ${hasilTER.kategori_ter}`,
                 `Tarif TER: ${hasilTER.persentase_ter}%`,
                 `Bruto: Rp${penghasilanBrutoBulanIni}`,
+                ...(premiBpjsObjekBulanIni > 0
+                  ? [`Premi BPJS Objek PPh21: Rp${premiBpjsObjekBulanIni}`]
+                  : []),
                 `ID Tarif TER: ${hasilTER.id_detail_ter}`,
               ].join(" | "),
               jumlah: hasilTER.jumlah_pajak,
@@ -125,19 +196,35 @@ async function hitungKomponenPPh21UntukPeriode(params: {
   const penghasilanBrutoSetahun =
     histori.totalBrutoSebelumnya + penghasilanBrutoBulanIni;
 
+  const kondisiTervalidasi = validasiKondisiKewajibanSubjektif({
+    karyawan,
+    tahunPeriode: tahun_periode,
+    bulanPeriode: bulan_periode,
+    isBerhenti: is_karyawan_berhenti,
+    requested: kondisiKewajibanSubjektif,
+  });
+
+  const totalIuranPensiunDanJhtJp =
+    iuranPensiunSetahun + histori.totalIuranJhtJpSebelumnya + iuranJhtJpBulanIni;
+
   const hasilRekonsiliasi = hitungPPh21MasaTerakhir({
     statusPTKP: karyawan.status_ptkp,
     penghasilanBrutoSetahun,
-    iuranPensiunSetahun,
+    iuranPensiunSetahun: totalIuranPensiunDanJhtJp,
     jumlahBulanKerja,
+    kondisiKewajibanSubjektif: kondisiTervalidasi,
     pph21DipotongSebelumnya: histori.totalPPh21DipotongSebelumnya,
   });
 
   const detailKeterangan = [
-    `Metode: Rekonsiliasi Pasal 17 (${bulan_periode === 12 ? "Desember" : "Berhenti Kerja"})`,
+    `Metode: Rekonsiliasi Pasal 17 (${bulan_periode === 12 ? "Desember" : "Berhenti Kerja"} - ${hasilRekonsiliasi.metode_bagian_tahun} [${hasilRekonsiliasi.kondisi_kewajiban_subjektif}])`,
     `PTKP: ${karyawan.status_ptkp}`,
     `Bulan Kerja: ${jumlahBulanKerja}`,
     `Bruto Setahun: Rp${hasilRekonsiliasi.penghasilan_bruto_setahun}`,
+    ...(premiBpjsObjekBulanIni > 0
+      ? [`Premi BPJS Objek PPh21: Rp${premiBpjsObjekBulanIni}`]
+      : []),
+    `Iuran Pensiun/JHT/JP: Rp${hasilRekonsiliasi.iuran_pensiun_setahun}`,
     `Biaya Jabatan: Rp${hasilRekonsiliasi.biaya_jabatan}`,
     `PKP: Rp${hasilRekonsiliasi.pkp_setahun}`,
     `PPh Terutang: Rp${hasilRekonsiliasi.pph21_terutang_setahun}`,
@@ -247,29 +334,55 @@ async function recalculatePPh21ForDraft(
     .filter((t) => t.jenis === JENIS_PENGEMBALIAN_PPH21)
     .map((t) => t.id_tunjangan);
 
-  const pphIds = existingPotongan
-    .filter((p) => isJenisPotonganPPh21(p.jenis))
+  const autoPotonganIds = existingPotongan
+    .filter(
+      (p) => isJenisPotonganPPh21(p.jenis) || isJenisPotonganBPJSOtomatis(p.jenis)
+    )
     .map((p) => p.id_potongan);
 
   if (refundIds.length > 0) {
     await repository.deleteTunjanganByIds(refundIds);
   }
-  if (pphIds.length > 0) {
-    await repository.deletePotonganByIds(pphIds);
+  if (autoPotonganIds.length > 0) {
+    await repository.deletePotonganByIds(autoPotonganIds);
   }
 
   const totalTunjanganNonRefund = existingTunjangan
     .filter((t) => t.jenis !== JENIS_PENGEMBALIAN_PPH21)
     .reduce((sum, t) => sum + Number(t.jumlah ?? 0), 0);
 
-  const totalPotonganNonPPh = existingPotongan
-    .filter((p) => !isJenisPotonganPPh21(p.jenis))
+  const totalPotonganNonAuto = existingPotongan
+    .filter(
+      (p) =>
+        !isJenisPotonganPPh21(p.jenis) && !isJenisPotonganBPJSOtomatis(p.jenis)
+    )
     .reduce((sum, p) => sum + Number(p.jumlah ?? 0), 0);
 
   const gajiPokok = Number(current.gaji_pokok ?? 0);
   const upahLembur = Number(current.upah_lembur ?? 0);
+  const tunjanganJabatan =
+    existingTunjangan.find((t) => t.jenis === "Tunjangan Jabatan")?.jumlah ??
+    Number(karyawan.tunjangan_jabatan ?? 0);
+
+  const shouldHitungBpjs =
+    Boolean(karyawan.no_bpjs) ||
+    existingPotongan.some((p) => isJenisPotonganBPJSOtomatis(p.jenis));
+
+  const bpjsResult: KomponenBPJSResult | null = shouldHitungBpjs
+    ? hitungKomponenBPJS({
+        upahDasar: gajiPokok + Number(tunjanganJabatan),
+        tahunPeriode: current.tahun_periode,
+        bulanPeriode: current.bulan_periode,
+        noBpjs: karyawan.no_bpjs,
+      })
+    : null;
+
+  const premiBpjsObjek = bpjsResult?.perusahaan.total_premi_objek_pph21 ?? 0;
+  const iuranJhtJpBulanIni =
+    bpjsResult?.karyawan.total_pengurang_pph21_masa_terakhir ?? 0;
+
   const penghasilanBrutoObjek =
-    gajiPokok + totalTunjanganNonRefund + upahLembur;
+    gajiPokok + totalTunjanganNonRefund + upahLembur + premiBpjsObjek;
 
   const { potonganPPh21, tunjanganRefund } =
     await hitungKomponenPPh21UntukPeriode({
@@ -278,18 +391,40 @@ async function recalculatePPh21ForDraft(
       bulan_periode: current.bulan_periode,
       tahun_periode: current.tahun_periode,
       penghasilanBrutoBulanIni: penghasilanBrutoObjek,
+      iuranJhtJpBulanIni,
+      premiBpjsObjekBulanIni: premiBpjsObjek,
       is_karyawan_berhenti: isKaryawanBerhenti,
     });
 
+  const potonganToInsert: Array<{
+    id_penggajian: number;
+    jenis: string;
+    keterangan?: string | null;
+    jumlah: number;
+  }> = [];
+
   if (potonganPPh21) {
-    await repository.insertPotongan([
-      {
+    potonganToInsert.push({
+      id_penggajian: idPenggajian,
+      jenis: potonganPPh21.jenis,
+      keterangan: potonganPPh21.keterangan,
+      jumlah: potonganPPh21.jumlah,
+    });
+  }
+
+  if (bpjsResult) {
+    for (const bpjsItem of bpjsResult.potongan_items) {
+      potonganToInsert.push({
         id_penggajian: idPenggajian,
-        jenis: potonganPPh21.jenis,
-        keterangan: potonganPPh21.keterangan,
-        jumlah: potonganPPh21.jumlah,
-      },
-    ]);
+        jenis: bpjsItem.jenis,
+        keterangan: bpjsItem.keterangan,
+        jumlah: bpjsItem.jumlah,
+      });
+    }
+  }
+
+  if (potonganToInsert.length > 0) {
+    await repository.insertPotongan(potonganToInsert);
   }
 
   if (tunjanganRefund) {
@@ -305,7 +440,9 @@ async function recalculatePPh21ForDraft(
   const total_tunjangan =
     totalTunjanganNonRefund + (tunjanganRefund?.jumlah ?? 0);
   const total_potongan =
-    totalPotonganNonPPh + (potonganPPh21?.jumlah ?? 0);
+    totalPotonganNonAuto +
+    (bpjsResult?.karyawan.total_potongan_karyawan ?? 0) +
+    (potonganPPh21?.jumlah ?? 0);
 
   const { gaji_kotor, gaji_bersih } = hitungRekapGaji({
     gaji_pokok: gajiPokok,
@@ -402,6 +539,7 @@ export async function createPenggajian(input: unknown) {
       penghasilanBrutoBulanIni: penghasilanBrutoObjek,
       iuranPensiunSetahun: validated.iuran_pensiun_setahun,
       is_karyawan_berhenti: validated.is_karyawan_berhenti,
+      kondisiKewajibanSubjektif: validated.kondisi_kewajiban_subjektif,
     });
 
   const tunjanganFinal = tunjanganRefund
@@ -737,6 +875,16 @@ export async function generateDraftPenggajian(input: unknown) {
 
   // 6. Susun tunjangan & hitung bruto objek PPh 21
   const tunjanganTambahan = validated.tunjangan_tambahan;
+  for (const item of tunjanganTambahan) {
+    if (
+      item.jenis.trim().toLowerCase() ===
+      JENIS_PENGEMBALIAN_PPH21.toLowerCase()
+    ) {
+      throw new Error(
+        "Komponen pengembalian lebih potong PPh 21 dihitung otomatis oleh sistem."
+      );
+    }
+  }
   const tunjangan: Array<{ jenis: string; jumlah: number }> = tunjanganTambahan.map(
     (item) => ({
       jenis: item.jenis,
@@ -757,9 +905,32 @@ export async function generateDraftPenggajian(input: unknown) {
     totalTunjanganObjekPPh21 += tjJabatan;
   }
 
-  // 7. Hitung bruto PPh 21
+  const upahTetapBpjs = gajiPokok + Number(karyawan.tunjangan_jabatan ?? 0);
+  const shouldHitungBpjs =
+    validated.hitung_bpjs_otomatis ?? Boolean(karyawan.no_bpjs);
+
+  const bpjsResult: KomponenBPJSResult | null = shouldHitungBpjs
+    ? hitungKomponenBPJS({
+        upahDasar: upahTetapBpjs,
+        tahunPeriode: tahun_periode,
+        bulanPeriode: bulan_periode,
+        noBpjs: karyawan.no_bpjs,
+        ikutBpjsKesehatan: validated.ikut_bpjs_kesehatan,
+        ikutBpjsKetenagakerjaan: validated.ikut_bpjs_ketenagakerjaan,
+        kelompokRisikoJKK: validated.kelompok_risiko_jkk,
+      })
+    : null;
+
+  const premiBpjsObjek = bpjsResult?.perusahaan.total_premi_objek_pph21 ?? 0;
+  const iuranJhtJpBulanIni =
+    bpjsResult?.karyawan.total_pengurang_pph21_masa_terakhir ?? 0;
+
+  // 7. Hitung bruto PPh 21 (termasuk premi JKK/JKM/BPJS Kesehatan porsi perusahaan yang menjadi objek PPh 21)
   const penghasilanBruto =
-    gajiPokok + totalTunjanganObjekPPh21 + upahLembur;
+    gajiPokok +
+    totalTunjanganObjekPPh21 +
+    upahLembur +
+    premiBpjsObjek;
 
   if (!Number.isFinite(penghasilanBruto) || penghasilanBruto < 0) {
     throw new Error("Penghasilan bruto untuk PPh 21 tidak valid.");
@@ -774,7 +945,10 @@ export async function generateDraftPenggajian(input: unknown) {
       tahun_periode,
       penghasilanBrutoBulanIni: penghasilanBruto,
       iuranPensiunSetahun: validated.iuran_pensiun_setahun,
+      iuranJhtJpBulanIni,
+      premiBpjsObjekBulanIni: premiBpjsObjek,
       is_karyawan_berhenti: validated.is_karyawan_berhenti,
+      kondisiKewajibanSubjektif: validated.kondisi_kewajiban_subjektif,
     });
 
   if (tunjanganRefund) {
@@ -792,12 +966,10 @@ export async function generateDraftPenggajian(input: unknown) {
     potongan.push(potonganPPh21);
   }
 
-  if (validated.potongan_bpjs > 0) {
-    potongan.push({
-      jenis: "BPJS",
-      keterangan: `No BPJS: ${karyawan.no_bpjs ?? "-"}`,
-      jumlah: validated.potongan_bpjs,
-    });
+  if (bpjsResult) {
+    for (const bpjsItem of bpjsResult.potongan_items) {
+      potongan.push(bpjsItem);
+    }
   }
 
   // 10. Terbitkan draft penggajian secara atomik
