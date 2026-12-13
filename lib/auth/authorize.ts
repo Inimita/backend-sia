@@ -147,3 +147,89 @@ export async function requireSystemAdmin() {
     id_role: appUser.id_role,
   };
 }
+
+export type AuthenticatedKaryawanResult =
+  | {
+      authenticated: true;
+      authUserId: string;
+      id_user: number;
+      id_role: number;
+      id_karyawan: number;
+    }
+  | {
+      authenticated: false;
+      response: NextResponse;
+    };
+
+// Mengambil identitas karyawan yang sedang login tanpa mengandalkan role tertentu.
+export async function requireAuthenticatedKaryawan(): Promise<AuthenticatedKaryawanResult> {
+  const supabase = await createClient();
+
+  const {
+    data: { user },
+    error,
+  } = await supabase.auth.getUser();
+
+  if (error || !user) {
+    return {
+      authenticated: false,
+      response: NextResponse.json(
+        {
+          success: false,
+          message: "Unauthorized. Silakan login terlebih dahulu.",
+        },
+        { status: 401 }
+      ),
+    };
+  }
+
+  const { data: appUser, error: userError } = await supabaseAdmin
+    .from("users")
+    .select("id_user, id_role, is_active")
+    .eq("auth_user_id", user.id)
+    .maybeSingle();
+
+  if (userError) throw userError;
+
+  if (!appUser || !appUser.is_active) {
+    return {
+      authenticated: false,
+      response: NextResponse.json(
+        {
+          success: false,
+          message: "Akun tidak ditemukan atau tidak aktif.",
+        },
+        { status: 403 }
+      ),
+    };
+  }
+
+  const { data: karyawan, error: karyawanError } = await supabaseAdmin
+    .from("karyawan")
+    .select("id_karyawan")
+    .eq("id_user", appUser.id_user)
+    .maybeSingle();
+
+  if (karyawanError) throw karyawanError;
+
+  if (!karyawan) {
+    return {
+      authenticated: false,
+      response: NextResponse.json(
+        {
+          success: false,
+          message: "Akun pengguna belum terhubung dengan data karyawan.",
+        },
+        { status: 403 }
+      ),
+    };
+  }
+
+  return {
+    authenticated: true,
+    authUserId: user.id,
+    id_user: appUser.id_user,
+    id_role: appUser.id_role,
+    id_karyawan: karyawan.id_karyawan,
+  };
+}

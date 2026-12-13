@@ -1,10 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requireAuthorization } from "@/lib/auth/authorize";
 import * as payrollService from "@/modules/penggajian/payroll/payroll.service";
 
 export async function PATCH(
   _req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
+  const auth = await requireAuthorization("penggajian", "payroll:approve");
+  if (!auth.authorized) {
+    return auth.response;
+  }
+
   try {
     const { id } = await context.params;
     const payrollId = Number(id);

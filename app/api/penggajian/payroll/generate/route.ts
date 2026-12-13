@@ -1,8 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ZodError } from "zod";
+import { requireAuthorization } from "@/lib/auth/authorize";
 import * as payrollService from "@/modules/penggajian/payroll/payroll.service";
 
 export async function POST(req: NextRequest) {
+  const auth = await requireAuthorization("penggajian", "payroll:calculate");
+  if (!auth.authorized) {
+    return auth.response;
+  }
+
   try {
     const body = await req.json();
     const data = await payrollService.generateDraftPenggajian(body);

@@ -1,11 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ZodError } from "zod";
+import { requireAuthorization } from "@/lib/auth/authorize";
 import * as payrollService from "@/modules/penggajian/payroll/payroll.service";
 
 export async function GET(
   _req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
+  const auth = await requireAuthorization("penggajian", "cycle:read");
+  if (!auth.authorized) {
+    return auth.response;
+  }
+
   try {
     const { id } = await context.params;
     const payrollId = Number(id);
@@ -27,6 +33,11 @@ export async function PATCH(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
+  const auth = await requireAuthorization("penggajian", "payroll:calculate");
+  if (!auth.authorized) {
+    return auth.response;
+  }
+
   try {
     const { id } = await context.params;
     const payrollId = Number(id);
@@ -55,6 +66,11 @@ export async function DELETE(
   _req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
+  const auth = await requireAuthorization("penggajian", "payroll:calculate");
+  if (!auth.authorized) {
+    return auth.response;
+  }
+
   try {
     const { id } = await context.params;
     const payrollId = Number(id);
