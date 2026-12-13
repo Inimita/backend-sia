@@ -15,6 +15,12 @@ export const potonganItemSchema = z.object({
   jumlah: z.number().finite().nonnegative("Jumlah potongan tidak boleh negatif"),
 });
 
+export const kondisiKewajibanSubjektifSchema = z.enum([
+  "SUBJEK_PAJAK_PENUH",
+  "MULAI_SETELAH_JANUARI",
+  "BERAKHIR_SEBELUM_DESEMBER",
+]);
+
 export const createPenggajianSchema = z.object({
   id_karyawan: z.number().int().positive(),
   id_evaluasi: z.number().int().positive().nullable().optional(),
@@ -26,6 +32,9 @@ export const createPenggajianSchema = z.object({
   tunjangan: z.array(tunjanganItemSchema).optional().default([]),
   potongan: z.array(potonganItemSchema).optional().default([]),
   is_karyawan_berhenti: z.boolean().optional().default(false),
+  kondisi_kewajiban_subjektif: kondisiKewajibanSubjektifSchema
+    .optional()
+    .default("SUBJEK_PAJAK_PENUH"),
   iuran_pensiun_setahun: z.number().finite().nonnegative().optional().default(0),
 });
 
@@ -35,10 +44,16 @@ export const generateDraftPenggajianSchema = z.object({
   tahun_periode: z.number().int().min(2000).max(2100),
   user_id: z.number().int().positive().nullable().optional(),
   tarif_lembur_per_jam: z.number().finite().nonnegative().optional(),
-  potongan_bpjs: z.number().finite().nonnegative().optional().default(0),
+  hitung_bpjs_otomatis: z.boolean().optional(),
+  ikut_bpjs_kesehatan: z.boolean().optional().default(true),
+  ikut_bpjs_ketenagakerjaan: z.boolean().optional().default(true),
+  kelompok_risiko_jkk: z.enum(["I", "II", "III", "IV", "V"]).optional().default("I"),
   iuran_pensiun_setahun: z.number().finite().nonnegative().optional().default(0),
   tunjangan_tambahan: z.array(tunjanganGenerateItemSchema).optional().default([]),
   is_karyawan_berhenti: z.boolean().optional().default(false),
+  kondisi_kewajiban_subjektif: kondisiKewajibanSubjektifSchema
+    .optional()
+    .default("SUBJEK_PAJAK_PENUH"),
 });
 
 export const updatePenggajianSchema = z.object({
