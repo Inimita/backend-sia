@@ -196,7 +196,8 @@ export async function getAllPembayaranPPh21(filters?: {
 
 export async function createPembayaranPPh21(
   input: unknown,
-  actorUserId?: number | null
+  actorUserId?: number | null,
+  approverUserId?: number | null
 ) {
   const validated = createPembayaranPPh21Schema.parse(input);
   const effectiveStatus =
@@ -242,10 +243,16 @@ export async function createPembayaranPPh21(
     status: effectiveStatus,
     catatan: validated.catatan ?? null,
     created_by: actorUserId ?? null,
+    disetujui_oleh:
+      effectiveStatus === "SUDAH_DIBAYAR" ? approverUserId ?? null : null,
   });
 }
 
-export async function lunasiPembayaranPPh21(id: number, input: unknown) {
+export async function lunasiPembayaranPPh21(
+  id: number,
+  input: unknown,
+  approverUserId?: number | null
+) {
   const validated = updatePembayaranPPh21Schema.parse(input);
   const existing = await findPembayaranPPh21ById(id);
 
@@ -288,6 +295,7 @@ export async function lunasiPembayaranPPh21(id: number, input: unknown) {
     tanggal_pembayaran: validated.tanggal_pembayaran,
     nomor_referensi: validated.nomor_referensi ?? null,
     catatan: validated.catatan ?? null,
+    disetujui_oleh: approverUserId ?? null,
   });
 }
 

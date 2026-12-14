@@ -1,13 +1,22 @@
 import { z } from "zod";
 import {
+  createPembayaranPPNAtomic,
   findAdjustmentsPPNKeluaran,
   findInvoicesForLaporanPPNKeluaran,
+  findPembayaranPPN,
   findPerhitunganPajakByInvoiceId,
   findTarifPPNKeluaranAktif,
   insertPerhitunganPajakRetur,
+  lunasiPembayaranPPNAtomic,
   updateStatusPerhitunganPajakById,
+  type PembayaranPPNRow,
   type TarifPPNRow,
 } from "./ppn.repository";
+// Struktur input pembayaran PPN identik dengan pembayaran PPh 21.
+import {
+  createPembayaranPPh21Schema as createPembayaranPPNSchema,
+  updatePembayaranPPh21Schema as updatePembayaranPPNSchema,
+} from "@/modules/perpajakan/pph21/pph21.schema";
 
 export const laporanPPNQuerySchema = z.object({
   tahun_periode: z.number().int().min(2000).max(2100).optional(),
@@ -186,9 +195,10 @@ export async function getLaporanPPNKeluaran(filters?: {
   bulan_periode?: number;
 }) {
   const parsed = laporanPPNQuerySchema.parse(filters ?? {});
-  const [invoiceRows, adjustmentRows] = await Promise.all([
+  const [invoiceRows, adjustmentRows, paymentRows] = await Promise.all([
     findInvoicesForLaporanPPNKeluaran(parsed),
     findAdjustmentsPPNKeluaran(parsed),
+    findPembayaranPPNUntukLaporan(parsed),
   ]);
 
   const periodeMap = new Map<
@@ -200,7 +210,9 @@ export async function getLaporanPPNKeluaran(filters?: {
       total_dpp_nilai_lain: number;
       total_ppn_keluaran: number;
       total_ppn_koreksi_retur: number;
+      total_ppn_disetor: number;
       jumlah_invoice_aktif: number;
+      daftar_pembayaran: PembayaranPPNRow[];
       daftar_invoice: Array<{
         invoice_id: number;
         invoice_number: string;
@@ -231,7 +243,9 @@ export async function getLaporanPPNKeluaran(filters?: {
         total_dpp_nilai_lain: 0,
         total_ppn_keluaran: 0,
         total_ppn_koreksi_retur: 0,
+        total_ppn_disetor: 0,
         jumlah_invoice_aktif: 0,
+        daftar_pembayaran: [],
         daftar_invoice: [],
       };
       periodeMap.set(key, entry);
@@ -294,15 +308,41 @@ export async function getLaporanPPNKeluaran(filters?: {
     entry.total_ppn_koreksi_retur += Number(adj.jumlah_pajak ?? 0);
   }
 
+  for (const pay of paymentRows) {
+    const entry = getOrCreate(pay.tahun_periode, pay.bulan_periode);
+    entry.daftar_pembayaran.push(pay);
+    if (pay.status === "SUDAH_DIBAYAR") {
+      entry.total_ppn_disetor += Number(pay.nominal_pembayaran ?? 0);
+    }
+  }
+
   const rekap_periode = Array.from(periodeMap.values())
     .sort(
       (a, b) =>
         b.tahun_periode - a.tahun_periode || b.bulan_periode - a.bulan_periode
     )
-    .map((item) => ({
-      ...item,
-      neto_ppn_keluaran: item.total_ppn_keluaran + item.total_ppn_koreksi_retur,
-    }));
+    .map((item) => {
+      const neto_ppn_keluaran = item.total_ppn_keluaran + item.total_ppn_koreksi_retur;
+      const sisa_belum_disetor = Math.max(
+        0,
+        Math.max(0, neto_ppn_keluaran) - item.total_ppn_disetor
+      );
+      const status_setoran =
+        neto_ppn_keluaran <= 0 && item.total_ppn_disetor === 0
+          ? ("NIHIL" as const)
+          : sisa_belum_disetor === 0
+          ? ("LUNAS" as const)
+          : item.total_ppn_disetor > 0
+          ? ("SEBAGIAN" as const)
+          : ("BELUM_DISETOR" as const);
+
+      return {
+        ...item,
+        neto_ppn_keluaran,
+        sisa_belum_disetor,
+        status_setoran,
+      };
+    });
 
   const ringkasan = rekap_periode.reduce(
     (acc, item) => {
@@ -311,6 +351,8 @@ export async function getLaporanPPNKeluaran(filters?: {
       acc.total_ppn_keluaran += item.total_ppn_keluaran;
       acc.total_ppn_koreksi_retur += item.total_ppn_koreksi_retur;
       acc.neto_ppn_keluaran += item.neto_ppn_keluaran;
+      acc.total_ppn_disetor += item.total_ppn_disetor;
+      acc.sisa_belum_disetor += item.sisa_belum_disetor;
       return acc;
     },
     {
@@ -319,6 +361,8 @@ export async function getLaporanPPNKeluaran(filters?: {
       total_ppn_keluaran: 0,
       total_ppn_koreksi_retur: 0,
       neto_ppn_keluaran: 0,
+      total_ppn_disetor: 0,
+      sisa_belum_disetor: 0,
     }
   );
 
@@ -326,4 +370,71 @@ export async function getLaporanPPNKeluaran(filters?: {
     ringkasan,
     rekap_periode,
   };
+}
+
+// ── PEMBAYARAN / SETORAN PPN KELUARAN ─────────────────────
+
+// Laporan tetap tampil walaupun migration 020 (tabel pembayaran_ppn) belum dijalankan.
+async function findPembayaranPPNUntukLaporan(filters: {
+  tahun_periode?: number;
+  bulan_periode?: number;
+}) {
+  try {
+    return await findPembayaranPPN(filters);
+  } catch (err) {
+    if (err instanceof Error && err.message.includes("pembayaran_ppn")) {
+      return [];
+    }
+    throw err;
+  }
+}
+
+export async function getAllPembayaranPPN(filters?: {
+  tahun_periode?: number;
+  bulan_periode?: number;
+  status?: string;
+}) {
+  return findPembayaranPPN(filters);
+}
+
+export async function createPembayaranPPN(
+  input: unknown,
+  actorUserId: number | null,
+  approverUserId: number | null
+) {
+  const validated = createPembayaranPPNSchema.parse(input);
+  const effectiveStatus =
+    validated.status ??
+    (validated.nominal_pembayaran > 0 ? "SUDAH_DIBAYAR" : "BELUM_DIBAYAR");
+
+  // Validasi sisa terutang dilakukan atomik di RPC create_pembayaran_ppn_atomic.
+  return createPembayaranPPNAtomic({
+    bulan_periode: validated.bulan_periode,
+    tahun_periode: validated.tahun_periode,
+    nominal_pembayaran:
+      effectiveStatus === "SUDAH_DIBAYAR" ? validated.nominal_pembayaran : 0,
+    tanggal_pembayaran:
+      effectiveStatus === "SUDAH_DIBAYAR" ? validated.tanggal_pembayaran ?? null : null,
+    nomor_referensi: validated.nomor_referensi ?? null,
+    status: effectiveStatus,
+    catatan: validated.catatan ?? null,
+    created_by: actorUserId,
+    disetujui_oleh: effectiveStatus === "SUDAH_DIBAYAR" ? approverUserId : null,
+  });
+}
+
+export async function lunasiPembayaranPPN(
+  id: number,
+  input: unknown,
+  approverUserId: number | null
+) {
+  const validated = updatePembayaranPPNSchema.parse(input);
+
+  return lunasiPembayaranPPNAtomic(id, {
+    nominal_pembayaran: validated.nominal_pembayaran,
+    tanggal_pembayaran: validated.tanggal_pembayaran,
+    nomor_referensi: validated.nomor_referensi ?? null,
+    catatan: validated.catatan ?? null,
+    disetujui_oleh: approverUserId,
+  });
 }
