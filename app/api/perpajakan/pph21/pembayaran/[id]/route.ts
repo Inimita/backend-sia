@@ -1,13 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ZodError } from "zod";
-import { requireAuthorization } from "@/lib/auth/authorize";
+import { requireTaxApproveAndPay } from "@/lib/auth/authorize";
 import * as pph21Service from "@/modules/perpajakan/pph21/pph21.service";
 
 export async function PATCH(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
-  const auth = await requireAuthorization("penggajian", "payroll:disburse");
+  // ACC & bayar tagihan setoran: hanya pemegang duty perpajakan tax:approve + tax:pay
+  const auth = await requireTaxApproveAndPay();
   if (!auth.authorized) {
     return auth.response;
   }
@@ -23,7 +24,11 @@ export async function PATCH(
     }
 
     const body = await req.json();
-    const data = await pph21Service.lunasiPembayaranPPh21(pembayaranId, body);
+    const data = await pph21Service.lunasiPembayaranPPh21(
+      pembayaranId,
+      body,
+      auth.context.id_user
+    );
     return NextResponse.json({ data }, { status: 200 });
   } catch (err: unknown) {
     if (err instanceof ZodError) {

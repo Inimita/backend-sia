@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ZodError } from "zod";
-import { requireAuthenticatedUser } from "@/lib/auth/authorize";
+import { requireTaxReportAccess } from "@/lib/auth/authorize";
 import * as pph21Service from "@/modules/perpajakan/pph21/pph21.service";
 
 export async function GET(req: NextRequest) {
-  const auth = await requireAuthenticatedUser();
+  const auth = await requireTaxReportAccess();
   if (!auth.authorized) {
     return auth.response;
   }

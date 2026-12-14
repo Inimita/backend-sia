@@ -279,3 +279,105 @@ export async function findAdjustmentsPPNKeluaran(filters?: {
   }
   return rows;
 }
+
+// ── PEMBAYARAN / SETORAN PPN KELUARAN (migration 020) ─────
+
+export interface PembayaranPPNRow {
+  id_pembayaran_pajak: number;
+  bulan_periode: number;
+  tahun_periode: number;
+  total_pajak_terutang: number;
+  nominal_pembayaran: number;
+  tanggal_pembayaran: string | null;
+  nomor_referensi: string | null;
+  status: "BELUM_DIBAYAR" | "SUDAH_DIBAYAR";
+  catatan: string | null;
+  created_by: number | null;
+  disetujui_oleh: number | null;
+  disetujui_pada: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export async function findPembayaranPPN(filters?: {
+  tahun_periode?: number;
+  bulan_periode?: number;
+  status?: string;
+}): Promise<PembayaranPPNRow[]> {
+  let query = supabaseAdmin
+    .from("pembayaran_ppn")
+    .select("*")
+    .order("tahun_periode", { ascending: false })
+    .order("bulan_periode", { ascending: false })
+    .order("id_pembayaran_pajak", { ascending: false });
+
+  if (filters?.tahun_periode !== undefined) {
+    query = query.eq("tahun_periode", filters.tahun_periode);
+  }
+  if (filters?.bulan_periode !== undefined) {
+    query = query.eq("bulan_periode", filters.bulan_periode);
+  }
+  if (filters?.status) {
+    query = query.eq("status", filters.status);
+  }
+
+  const { data, error } = await query;
+  if (error) {
+    throw new Error(`Gagal mengambil data pembayaran PPN: ${error.message}`);
+  }
+  return (data ?? []) as PembayaranPPNRow[];
+}
+
+export async function createPembayaranPPNAtomic(payload: {
+  bulan_periode: number;
+  tahun_periode: number;
+  nominal_pembayaran: number;
+  tanggal_pembayaran: string | null;
+  nomor_referensi: string | null;
+  status: "BELUM_DIBAYAR" | "SUDAH_DIBAYAR";
+  catatan: string | null;
+  created_by: number | null;
+  disetujui_oleh: number | null;
+}): Promise<PembayaranPPNRow> {
+  const { data, error } = await supabaseAdmin.rpc("create_pembayaran_ppn_atomic", {
+    p_bulan_periode: payload.bulan_periode,
+    p_tahun_periode: payload.tahun_periode,
+    p_nominal_pembayaran: payload.nominal_pembayaran,
+    p_tanggal_pembayaran: payload.tanggal_pembayaran,
+    p_nomor_referensi: payload.nomor_referensi,
+    p_status: payload.status,
+    p_catatan: payload.catatan,
+    p_created_by: payload.created_by,
+    p_disetujui_oleh: payload.disetujui_oleh,
+  });
+
+  if (error) {
+    throw new Error(`Gagal menyimpan pembayaran PPN: ${error.message}`);
+  }
+  return data as PembayaranPPNRow;
+}
+
+export async function lunasiPembayaranPPNAtomic(
+  id: number,
+  payload: {
+    nominal_pembayaran: number;
+    tanggal_pembayaran: string;
+    nomor_referensi: string | null;
+    catatan: string | null;
+    disetujui_oleh: number | null;
+  }
+): Promise<PembayaranPPNRow> {
+  const { data, error } = await supabaseAdmin.rpc("lunasi_pembayaran_ppn_atomic", {
+    p_id_pembayaran_pajak: id,
+    p_nominal_pembayaran: payload.nominal_pembayaran,
+    p_tanggal_pembayaran: payload.tanggal_pembayaran,
+    p_nomor_referensi: payload.nomor_referensi,
+    p_catatan: payload.catatan,
+    p_disetujui_oleh: payload.disetujui_oleh,
+  });
+
+  if (error) {
+    throw new Error(`Gagal melunasi pembayaran PPN: ${error.message}`);
+  }
+  return data as PembayaranPPNRow;
+}

@@ -167,6 +167,8 @@ export interface PembayaranPPh21Row {
   status: "BELUM_DIBAYAR" | "SUDAH_DIBAYAR";
   catatan: string | null;
   created_by: number | null;
+  disetujui_oleh?: number | null;
+  disetujui_pada?: string | null;
   created_at?: string;
   updated_at?: string;
 }
@@ -224,6 +226,7 @@ export async function createPembayaranPPh21Atomic(payload: {
   status: "BELUM_DIBAYAR" | "SUDAH_DIBAYAR";
   catatan: string | null;
   created_by: number | null;
+  disetujui_oleh?: number | null;
 }): Promise<PembayaranPPh21Row> {
   const { data, error } = await supabaseAdmin.rpc(
     "create_pembayaran_pph21_atomic",
@@ -236,6 +239,7 @@ export async function createPembayaranPPh21Atomic(payload: {
       p_status: payload.status,
       p_catatan: payload.catatan,
       p_created_by: payload.created_by,
+      p_disetujui_oleh: payload.disetujui_oleh ?? null,
     }
   );
 
@@ -252,6 +256,7 @@ export async function lunasiPembayaranPPh21Atomic(
     tanggal_pembayaran: string;
     nomor_referensi: string | null;
     catatan: string | null;
+    disetujui_oleh?: number | null;
   }
 ): Promise<PembayaranPPh21Row> {
   const { data, error } = await supabaseAdmin.rpc(
@@ -262,6 +267,7 @@ export async function lunasiPembayaranPPh21Atomic(
       p_tanggal_pembayaran: payload.tanggal_pembayaran,
       p_nomor_referensi: payload.nomor_referensi,
       p_catatan: payload.catatan,
+      p_disetujui_oleh: payload.disetujui_oleh ?? null,
     }
   );
 

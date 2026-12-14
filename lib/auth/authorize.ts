@@ -284,3 +284,97 @@ export async function requireAuthenticatedUser() {
     id_role: appUser.id_role,
   };
 }
+
+// ── AKSES FINANCE STAFF (Laporan Pajak, Jurnal, Buku Besar) ──────────────
+
+const FINANCE_STAFF_ROLE = "FINANCE_STAFF";
+
+type FinanceGuardResult =
+  | {
+      authorized: true;
+      authUserId: string;
+      id_user: number;
+      id_role: number;
+      kode_role: string;
+    }
+  | {
+      authorized: false;
+      response: NextResponse;
+    };
+
+function forbidden(message: string) {
+  return {
+    authorized: false as const,
+    response: NextResponse.json({ success: false, message }, { status: 403 }),
+  };
+}
+
+async function resolveActiveUserWithRole(): Promise<FinanceGuardResult> {
+  const session = await requireAuthenticatedUser();
+  if (!session.authorized) return session;
+
+  const { data: role, error: roleError } = await supabaseAdmin
+    .from("roles")
+    .select("kode_role")
+    .eq("id_role", session.id_role)
+    .maybeSingle();
+
+  if (roleError) throw roleError;
+
+  return {
+    authorized: true,
+    authUserId: session.authUserId,
+    id_user: session.id_user,
+    id_role: session.id_role,
+    kode_role: role?.kode_role ?? "",
+  };
+}
+
+// Hanya user dengan role FINANCE_STAFF (contoh: mengajukan tagihan setoran pajak).
+export async function requireFinanceStaff(): Promise<FinanceGuardResult> {
+  const result = await resolveActiveUserWithRole();
+  if (!result.authorized) return result;
+
+  if (result.kode_role !== FINANCE_STAFF_ROLE) {
+    return forbidden("Aktivitas ini hanya untuk Finance Staff.");
+  }
+  return result;
+}
+
+// Laporan pajak dapat dilihat seluruh Finance Staff,
+// atau user lain yang diberi duty perpajakan `tax:read`.
+export async function requireTaxReportAccess(): Promise<FinanceGuardResult> {
+  const result = await resolveActiveUserWithRole();
+  if (!result.authorized) return result;
+
+  if (result.kode_role === FINANCE_STAFF_ROLE) return result;
+
+  const duty = await authorizeDuty(result.authUserId, "perpajakan", "tax:read");
+  if (duty.allowed) return result;
+
+  return forbidden("Laporan pajak hanya dapat dilihat oleh Finance Staff.");
+}
+
+// ACC + bayar pajak: wajib memiliki duty perpajakan `tax:approve` dan `tax:pay`.
+export async function requireTaxApproveAndPay(): Promise<AuthorizationGuardResult> {
+  const approve = await requireAuthorization("perpajakan", "tax:approve");
+  if (!approve.authorized) return approve;
+
+  const pay = await requireAuthorization("perpajakan", "tax:pay");
+  if (!pay.authorized) return pay;
+
+  return pay;
+}
+
+// Membuat / memposting jurnal siklus: Finance Staff yang di-assign ke siklus tersebut.
+export async function requireCycleFinanceStaff(
+  siklus: Cycle
+): Promise<AuthorizationGuardResult> {
+  const cycle = await requireAuthorization(siklus, "cycle:read");
+  if (!cycle.authorized) return cycle;
+
+  const staff = await requireFinanceStaff();
+  if (!staff.authorized) return staff;
+
+  return cycle;
+}
