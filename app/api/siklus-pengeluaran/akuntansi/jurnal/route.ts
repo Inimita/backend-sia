@@ -101,6 +101,32 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    if (error instanceof Error) {
+      if (error.message === "Jurnal untuk sumber transaksi tersebut sudah ada") {
+        return NextResponse.json(
+          { success: false, message: error.message },
+          { status: 409 }
+        );
+      }
+
+      const businessErrors = [
+        "Identitas pengguna tidak valid",
+        "Satu atau lebih akun jurnal tidak ditemukan",
+        "Satu detail jurnal tidak boleh memiliki debit dan kredit sekaligus",
+        "Setiap detail jurnal harus memiliki debit atau kredit",
+        "Jurnal tidak seimbang: total debit harus sama dengan total kredit",
+        "Total jurnal melebihi batas NUMERIC(18,2)",
+        "Format nilai uang tidak valid",
+      ];
+
+      if (businessErrors.includes(error.message)) {
+        return NextResponse.json(
+          { success: false, message: error.message },
+          { status: 400 }
+        );
+      }
+    }
+
     console.error("POST JURNAL ERROR:", error);
 
     return NextResponse.json(

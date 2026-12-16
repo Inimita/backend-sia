@@ -15,6 +15,8 @@ import type {
 const PEMBAYARAN_TABLE = "pembayaran";
 const ALOKASI_TABLE = "alokasi_pembayaran_utang";
 const UTANG_TABLE = "transaksi_utang";
+const FAKTUR_TABLE = "faktur_pemasok";
+const PEMASOK_TABLE = "pemasok";
 
 const PEMBAYARAN_COLUMNS =
   "pembayaran_id,no_pembayaran,tanggal_pembayaran,jumlah_pembayaran,rekening_bank,referensi_pembayaran,diotorisasi_oleh,dibayar_oleh,berkas_bukti";
@@ -150,6 +152,65 @@ export async function findAllocations(
   return (data ?? []) as unknown as AlokasiPembayaranRecord[];
 }
 
+export async function findAllocationsByPaymentIds(
+  pembayaranIds: number[],
+): Promise<AlokasiPembayaranRecord[]> {
+  if (pembayaranIds.length === 0) {
+    return [];
+  }
+
+  const { data, error } = await supabaseAdmin
+    .from(ALOKASI_TABLE)
+    .select(ALOKASI_COLUMNS)
+    .in("pembayaran_id", pembayaranIds)
+    .order("alokasi_id", { ascending: true });
+
+  throwIfError(error);
+
+  return (data ?? []) as unknown as AlokasiPembayaranRecord[];
+}
+
+export async function findFaktursByIds(
+  fakturIds: number[],
+): Promise<Array<{ faktur_id: number; pemasok_id: number; nomor_faktur: string | null }>> {
+  if (fakturIds.length === 0) {
+    return [];
+  }
+
+  const { data, error } = await supabaseAdmin
+    .from(FAKTUR_TABLE)
+    .select("faktur_id,pemasok_id,nomor_faktur")
+    .in("faktur_id", fakturIds);
+
+  throwIfError(error);
+
+  return (data ?? []) as unknown as Array<{
+    faktur_id: number;
+    pemasok_id: number;
+    nomor_faktur: string | null;
+  }>;
+}
+
+export async function findPemasoksByIds(
+  pemasokIds: number[],
+): Promise<Array<{ pemasok_id: number; nama_pemasok: string }>> {
+  if (pemasokIds.length === 0) {
+    return [];
+  }
+
+  const { data, error } = await supabaseAdmin
+    .from(PEMASOK_TABLE)
+    .select("pemasok_id,nama_pemasok")
+    .in("pemasok_id", pemasokIds);
+
+  throwIfError(error);
+
+  return (data ?? []) as unknown as Array<{
+    pemasok_id: number;
+    nama_pemasok: string;
+  }>;
+}
+
 export async function findDebts(
   debtIds: number[],
 ): Promise<TransaksiUtangForPayment[]> {
@@ -165,6 +226,44 @@ export async function findDebts(
   throwIfError(error);
 
   return (data ?? []) as unknown as TransaksiUtangForPayment[];
+}
+
+export async function createPaymentAtomic(
+  input: Omit<PembayaranInsert, "no_pembayaran" | "jumlah_pembayaran" | "diotorisasi_oleh">,
+  allocations: Array<{ utang_id: number; jumlah_alokasi: string }>,
+): Promise<{ supported: true; pembayaranId: number } | { supported: false }> {
+  const { data, error } = await supabaseAdmin.rpc(
+    "create_pembayaran_atomic",
+    {
+      p_no_pembayaran: generatePaymentNumber(),
+      p_tanggal_pembayaran: input.tanggal_pembayaran,
+      p_rekening_bank: input.rekening_bank,
+      p_referensi_pembayaran: input.referensi_pembayaran,
+      p_dibayar_oleh: input.dibayar_oleh,
+      p_berkas_bukti: input.berkas_bukti,
+      p_allocations: allocations,
+    },
+  );
+
+  if (error) {
+    const code = (error as { code?: string }).code;
+    const message = error.message ?? "";
+
+    if (
+      code === "PGRST202" ||
+      code === "42883" ||
+      message.includes("create_pembayaran_atomic")
+    ) {
+      return { supported: false };
+    }
+
+    throw new Error(message || "Gagal mencatat pembayaran secara atomik");
+  }
+
+  return {
+    supported: true,
+    pembayaranId: Number(data),
+  };
 }
 
 export async function createPayment(

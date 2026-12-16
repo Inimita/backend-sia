@@ -3,6 +3,7 @@ import { supabaseAdmin } from "@/lib/supabase/admin";
 import type {
   FakturUtangRecord,
   ListTransaksiUtangOptions,
+  PemasokUtangRecord,
   PenerimaanUtangRecord,
   PoUtangRecord,
   TransaksiUtangInsert,
@@ -13,18 +14,22 @@ const UTANG_TABLE = "transaksi_utang";
 const FAKTUR_TABLE = "faktur_pemasok";
 const PO_TABLE = "pesanan_pembelian";
 const PENERIMAAN_TABLE = "penerimaan_barang";
+const PEMASOK_TABLE = "pemasok";
 
 const UTANG_COLUMNS =
   "utang_id,faktur_id,po_id,penerimaan_id,tanggal_utang,tanggal_jatuh_tempo,jumlah_utang,jumlah_sisa,status_utang,dicatat_oleh";
 
 const FAKTUR_COLUMNS =
-  "faktur_id,pemasok_id,nomor_faktur,tanggal_faktur,tanggal_jatuh_tempo,total_faktur,status_pencocokan";
+  "faktur_id,pemasok_id,po_id,nomor_faktur,tanggal_faktur,tanggal_jatuh_tempo,total_faktur,status_pencocokan";
 
 const PO_COLUMNS =
   "po_id,pemasok_id,no_po,status_persetujuan";
 
 const PENERIMAAN_COLUMNS =
   "penerimaan_id,po_id,status_qc";
+
+const PEMASOK_COLUMNS =
+  "pemasok_id,kode_pemasok,nama_pemasok,termin_pembayaran";
 
 function throwIfError(error: unknown): void {
   if (error) {
@@ -138,6 +143,21 @@ export async function findFaktur(
   return data as unknown as FakturUtangRecord | null;
 }
 
+export async function findFakturByIds(
+  ids: number[],
+): Promise<FakturUtangRecord[]> {
+  if (ids.length === 0) return [];
+
+  const { data, error } = await supabaseAdmin
+    .from(FAKTUR_TABLE)
+    .select(FAKTUR_COLUMNS)
+    .in("faktur_id", ids);
+
+  throwIfError(error);
+
+  return (data ?? []) as unknown as FakturUtangRecord[];
+}
+
 export async function findPo(
   id: number,
 ): Promise<PoUtangRecord | null> {
@@ -150,6 +170,50 @@ export async function findPo(
   throwIfError(error);
 
   return data as unknown as PoUtangRecord | null;
+}
+
+export async function findPoByIds(
+  ids: number[],
+): Promise<PoUtangRecord[]> {
+  if (ids.length === 0) return [];
+
+  const { data, error } = await supabaseAdmin
+    .from(PO_TABLE)
+    .select(PO_COLUMNS)
+    .in("po_id", ids);
+
+  throwIfError(error);
+
+  return (data ?? []) as unknown as PoUtangRecord[];
+}
+
+export async function findPemasok(
+  id: number,
+): Promise<PemasokUtangRecord | null> {
+  const { data, error } = await supabaseAdmin
+    .from(PEMASOK_TABLE)
+    .select(PEMASOK_COLUMNS)
+    .eq("pemasok_id", id)
+    .maybeSingle();
+
+  throwIfError(error);
+
+  return data as unknown as PemasokUtangRecord | null;
+}
+
+export async function findPemasokByIds(
+  ids: number[],
+): Promise<PemasokUtangRecord[]> {
+  if (ids.length === 0) return [];
+
+  const { data, error } = await supabaseAdmin
+    .from(PEMASOK_TABLE)
+    .select(PEMASOK_COLUMNS)
+    .in("pemasok_id", ids);
+
+  throwIfError(error);
+
+  return (data ?? []) as unknown as PemasokUtangRecord[];
 }
 
 export async function findPenerimaan(

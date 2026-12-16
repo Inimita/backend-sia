@@ -82,13 +82,25 @@ export interface UpdateSaldoUtangInput {
   status_baru: StatusUtang;
 }
 
+export interface AlokasiPembayaranEnrichedRecord
+  extends AlokasiPembayaranRecord {
+  nomor_faktur: string | null;
+  nama_pemasok: string | null;
+  faktur_id: number | null;
+  pemasok_id: number | null;
+  status_utang: string | null;
+}
+
 export interface PembayaranWithAllocations
   extends PembayaranRecord {
-  allocations: AlokasiPembayaranRecord[];
+  metode_pembayaran: string;
+  total_pembayaran: NumericValue | null;
+  status_pembayaran: string;
+  allocations: AlokasiPembayaranEnrichedRecord[];
 }
 
 export interface PembayaranListResult {
-  items: PembayaranRecord[];
+  items: PembayaranWithAllocations[];
   total: number;
   nextCursor: number | null;
 }

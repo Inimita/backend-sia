@@ -157,6 +157,47 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    if (error instanceof Error) {
+      const message = error.message;
+
+      if (
+        message === "Satu atau lebih transaksi utang tidak ditemukan" ||
+        message === "Transaksi utang tidak ditemukan" ||
+        /^Transaksi utang \d+ tidak ditemukan$/.test(message)
+      ) {
+        return NextResponse.json(
+          { success: false, message },
+          { status: 404 },
+        );
+      }
+
+      if (
+        message.includes("berubah saat pembayaran diproses")
+      ) {
+        return NextResponse.json(
+          { success: false, message },
+          { status: 409 },
+        );
+      }
+
+      if (
+        message === "Identitas pengguna tidak valid" ||
+        message === "Format nilai uang tidak valid" ||
+        message === "Minimal satu utang harus dialokasikan" ||
+        message === "Satu transaksi utang hanya boleh muncul sekali dalam satu pembayaran" ||
+        message.includes("melebihi sisa tagihan") ||
+        message.includes("tidak memiliki sisa tagihan") ||
+        message.includes("tidak dapat menerima pembayaran") ||
+        message.includes("harus lebih besar dari nol") ||
+        message.includes("melebihi batas NUMERIC(18,2)")
+      ) {
+        return NextResponse.json(
+          { success: false, message },
+          { status: 400 },
+        );
+      }
+    }
+
     return NextResponse.json(
       {
         success: false,
