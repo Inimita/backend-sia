@@ -79,7 +79,7 @@ export async function POST(request: NextRequest) {
 
     const nilaiLamaFaktur =
       fakturId !== null
-        ? await getFakturPemasokById(fakturId)
+        ? await getFakturPemasokById(String(fakturId))
         : null;
 
     const result = await createTransaksiUtang(
@@ -100,8 +100,8 @@ export async function POST(request: NextRequest) {
     if (nilaiLamaFaktur) {
       try {
         const nilaiBaruFaktur = await getFakturPemasokById(
-          nilaiLamaFaktur.faktur_id,
-        );
+  String(nilaiLamaFaktur.faktur_id),
+);
 
         await writeAuditTrail({
           nama_tabel: "faktur_pemasok",

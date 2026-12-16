@@ -1,6 +1,9 @@
+
 import { supabaseAdmin } from "@/lib/supabase/admin";
 
 import type {
+  DetailFakturPemasokInsert,
+  DetailFakturPemasokRecord,
   FakturPemasokInsert,
   FakturPemasokRecord,
   ListFakturPemasokOptions,
@@ -8,10 +11,13 @@ import type {
 } from "./faktur-pemasok.types";
 
 const FAKTUR_TABLE = "faktur_pemasok";
+const DETAIL_TABLE = "detail_faktur_pemasok";
 const PEMASOK_TABLE = "pemasok";
 
 const FAKTUR_COLUMNS =
-  "faktur_id,pemasok_id,nomor_faktur,tanggal_faktur,tanggal_jatuh_tempo,subtotal,jumlah_pajak,total_faktur,status_pencocokan,alasan_penahanan,dicatat_oleh";
+  "faktur_id,pemasok_id,po_id,nomor_faktur,tanggal_faktur,tanggal_jatuh_tempo,subtotal,jumlah_pajak,total_faktur,status_pencocokan,alasan_penahanan,dicatat_oleh";
+const DETAIL_COLUMNS =
+  "detail_faktur_id,faktur_id,bahan_id,jumlah_ditagihkan,harga_satuan,subtotal";
 
 function throwIfError(error: unknown): void {
   if (error) {
@@ -33,15 +39,8 @@ export async function findAll(
     .limit(options.limit + 1);
 
   if (options.pemasok_id !== undefined) {
-    countQuery = countQuery.eq(
-      "pemasok_id",
-      options.pemasok_id,
-    );
-
-    dataQuery = dataQuery.eq(
-      "pemasok_id",
-      options.pemasok_id,
-    );
+    countQuery = countQuery.eq("pemasok_id", options.pemasok_id);
+    dataQuery = dataQuery.eq("pemasok_id", options.pemasok_id);
   }
 
   if (options.status_pencocokan !== undefined) {
@@ -49,7 +48,6 @@ export async function findAll(
       "status_pencocokan",
       options.status_pencocokan,
     );
-
     dataQuery = dataQuery.eq(
       "status_pencocokan",
       options.status_pencocokan,
@@ -57,34 +55,17 @@ export async function findAll(
   }
 
   if (options.tanggal_mulai !== undefined) {
-    countQuery = countQuery.gte(
-      "tanggal_faktur",
-      options.tanggal_mulai,
-    );
-
-    dataQuery = dataQuery.gte(
-      "tanggal_faktur",
-      options.tanggal_mulai,
-    );
+    countQuery = countQuery.gte("tanggal_faktur", options.tanggal_mulai);
+    dataQuery = dataQuery.gte("tanggal_faktur", options.tanggal_mulai);
   }
 
   if (options.tanggal_akhir !== undefined) {
-    countQuery = countQuery.lte(
-      "tanggal_faktur",
-      options.tanggal_akhir,
-    );
-
-    dataQuery = dataQuery.lte(
-      "tanggal_faktur",
-      options.tanggal_akhir,
-    );
+    countQuery = countQuery.lte("tanggal_faktur", options.tanggal_akhir);
+    dataQuery = dataQuery.lte("tanggal_faktur", options.tanggal_akhir);
   }
 
   if (options.cursor !== undefined) {
-    dataQuery = dataQuery.lt(
-      "faktur_id",
-      options.cursor,
-    );
+    dataQuery = dataQuery.lt("faktur_id", options.cursor);
   }
 
   const [countResult, dataResult] = await Promise.all([
@@ -96,7 +77,6 @@ export async function findAll(
   throwIfError(dataResult.error);
 
   const rows = (dataResult.data ?? []) as unknown as FakturPemasokRecord[];
-
   const hasMore = rows.length > options.limit;
   const items = rows.slice(0, options.limit);
 
@@ -123,6 +103,20 @@ export async function findById(
   return data as unknown as FakturPemasokRecord | null;
 }
 
+export async function findDetails(
+  fakturId: number,
+): Promise<DetailFakturPemasokRecord[]> {
+  const { data, error } = await supabaseAdmin
+    .from(DETAIL_TABLE)
+    .select(DETAIL_COLUMNS)
+    .eq("faktur_id", fakturId)
+    .order("detail_faktur_id", { ascending: true });
+
+  throwIfError(error);
+
+  return (data ?? []) as unknown as DetailFakturPemasokRecord[];
+}
+
 export async function findPemasok(
   id: number,
 ): Promise<PemasokFakturRecord | null> {
@@ -137,13 +131,6 @@ export async function findPemasok(
   return data as unknown as PemasokFakturRecord | null;
 }
 
-/**
- * Pemeriksaan duplikasi berdasarkan pemasok dan nomor faktur.
- *
- * SQL tidak memiliki UNIQUE constraint gabungan untuk kedua kolom ini.
- * Pemeriksaan ini membantu mencegah duplikasi biasa, tetapi bukan
- * jaminan terhadap dua request bersamaan.
- */
 export async function findBySupplierAndInvoiceNumber(
   supplierId: number,
   invoiceNumber: string,
@@ -175,10 +162,32 @@ export async function create(
   return data as unknown as FakturPemasokRecord;
 }
 
-/**
- * Penahanan hanya dapat dilakukan ketika faktur
- * masih menunggu proses pencocokan.
- */
+export async function createDetails(
+  details: DetailFakturPemasokInsert[],
+): Promise<DetailFakturPemasokRecord[]> {
+  if (details.length === 0) {
+    throw new Error("Faktur harus memiliki minimal satu detail bahan");
+  }
+
+  const { data, error } = await supabaseAdmin
+    .from(DETAIL_TABLE)
+    .insert(details)
+    .select(DETAIL_COLUMNS);
+
+  throwIfError(error);
+
+  return (data ?? []) as unknown as DetailFakturPemasokRecord[];
+}
+
+export async function deleteById(fakturId: number): Promise<void> {
+  const { error } = await supabaseAdmin
+    .from(FAKTUR_TABLE)
+    .delete()
+    .eq("faktur_id", fakturId);
+
+  throwIfError(error);
+}
+
 export async function hold(
   fakturId: number,
   reason: string,

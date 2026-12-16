@@ -117,7 +117,7 @@ export async function createPermintaanBahan(
       return {
         bahan_id: detail.bahan_id,
         jumlah: detail.jumlah,
-        satuan: detail.satuan ?? material.satuan,
+        satuan: material.satuan,
         permintaan_id: 0,
       };
     });

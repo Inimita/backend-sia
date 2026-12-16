@@ -44,6 +44,7 @@ export interface TransaksiUtangRecord {
 export interface FakturUtangRecord {
   faktur_id: number;
   pemasok_id: number;
+  po_id: number | null;
   nomor_faktur: string | null;
   tanggal_faktur: string | null;
   tanggal_jatuh_tempo: string | null;

@@ -56,16 +56,23 @@ function toCents(value: number | string): bigint {
   return result;
 }
 
+
 function fromCents(value: bigint): string {
-  if (value < ZERO || value > MAX_MONEY_CENTS) {
+  const isNegative = value < ZERO;
+  const absoluteValue = isNegative ? -value : value;
+
+  if (absoluteValue > MAX_MONEY_CENTS) {
     throw new Error("Nilai uang melebihi batas NUMERIC(18,2)");
   }
 
-  const integerPart = value / ONE_HUNDRED;
-  const decimalPart = String(value % ONE_HUNDRED).padStart(2, "0");
+  const integerPart = absoluteValue / ONE_HUNDRED;
+  const decimalPart = String(
+    absoluteValue % ONE_HUNDRED,
+  ).padStart(2, "0");
 
-  return `${integerPart.toString()}.${decimalPart}`;
+  return `${isNegative ? "-" : ""}${integerPart.toString()}.${decimalPart}`;
 }
+
 
 function getTodayJakarta(): string {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -130,11 +137,13 @@ export async function listAkun() {
   return repository.listAkun();
 }
 
+
 /**
  * Membuat jurnal berstatus Draft.
  *
- * Detail jurnal disimpan setelah header berhasil dibuat.
- * Jika penyimpanan detail gagal, header dihapus sebagai kompensasi.
+ * Header, detail jurnal, dan buku pembantu disimpan
+ * secara berurutan. Jika penyimpanan gagal, sistem
+ * mencoba membersihkan data jurnal yang sudah dibuat.
  */
 export async function createJurnal(
   rawInput: unknown,
@@ -199,10 +208,7 @@ export async function createJurnal(
     throw new Error("Total jurnal melebihi batas NUMERIC(18,2)");
   }
 
-  const header: Omit<
-    JurnalInsert,
-    "no_jurnal"
-  > = {
+  const header: Omit<JurnalInsert, "no_jurnal"> = {
     tanggal_jurnal: input.tanggal_jurnal,
     deskripsi: input.deskripsi,
     jenis_sumber: input.jenis_sumber,
@@ -215,6 +221,17 @@ export async function createJurnal(
 
   const created = await repository.createJurnal(header);
 
+  const bukuPembantuRows: BukuPembantuInsert[] = (
+    input.buku_pembantu ?? []
+  ).map((item) => ({
+    pemasok_id: item.pemasok_id,
+    utang_id: item.utang_id,
+    jurnal_id: created.jurnal_id,
+    debit: fromCents(toCents(item.debit)),
+    kredit: fromCents(toCents(item.kredit)),
+    saldo: fromCents(toCents(item.saldo)),
+  }));
+
   try {
     await repository.createJurnalDetails(
       detailRows.map((detail) => ({
@@ -222,12 +239,28 @@ export async function createJurnal(
         jurnal_id: created.jurnal_id,
       })),
     );
+
+    if (bukuPembantuRows.length > 0) {
+      await repository.createBukuPembantu(bukuPembantuRows);
+    }
   } catch (error) {
+    let cleanupFailed = false;
+
+    try {
+      await repository.deleteBukuPembantu(created.jurnal_id);
+    } catch {
+      cleanupFailed = true;
+    }
+
     try {
       await repository.deleteJurnal(created.jurnal_id);
     } catch {
+      cleanupFailed = true;
+    }
+
+    if (cleanupFailed) {
       throw new Error(
-        `Jurnal ${created.jurnal_id} telah dibuat, tetapi penyimpanan detail dan pembersihan header gagal. Periksa data jurnal sebelum mengulangi proses.`,
+        `Jurnal ${created.jurnal_id} gagal disimpan secara lengkap dan pembersihan data juga gagal. Periksa data jurnal sebelum mengulangi proses.`,
       );
     }
 
@@ -298,6 +331,17 @@ export async function postJurnal(
 
   if (jurnal.status !== "Draft") {
     throw new Error("Hanya jurnal Draft yang dapat diposting");
+  }
+
+    if (jurnal.jenis_sumber === "TRANSAKSI_UTANG") {
+    const bukuPembantu =
+      await repository.findBukuPembantuByJurnal(jurnalId);
+
+    if (bukuPembantu.length === 0) {
+      throw new Error(
+        "Jurnal transaksi utang harus memiliki buku pembantu sebelum diposting",
+      );
+    }
   }
 
   const details = await repository.findJurnalDetails(jurnalId);

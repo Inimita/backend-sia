@@ -5,6 +5,7 @@ import { supabaseAdmin } from "@/lib/supabase/admin";
 import type {
   AkunRecord,
   BukuBesarInsert,
+  BukuBesarRecord,
   BukuPembantuInsert,
   BukuPembantuRecord,
   CreateAkunInput,
@@ -318,6 +319,19 @@ export async function createBukuBesar(
 
   throwIfError(error);
 }
+
+
+export async function findBukuBesar(): Promise<BukuBesarRecord[]> {
+  const { data, error } = await supabaseAdmin
+    .from(BUKU_BESAR_TABLE)
+    .select("*")
+    .order("buku_besar_id", { ascending: true });
+
+  throwIfError(error);
+
+  return (data ?? []) as unknown as BukuBesarRecord[];
+}
+
 
 export async function markJurnalPosted(
   jurnalId: number,

@@ -123,6 +123,7 @@ export interface BukuBesarInsert {
   saldo: string;
 }
 
+
 export interface JurnalInsert {
   no_jurnal: string;
   tanggal_jurnal: string;
