@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
 import { ZodError } from "zod";
 
-import { requireAuthorization } from "@/lib/auth/authorize";
+import {
+  requireFinanceCycleRead,
+  requireNonFinanceMutationAuthorization,
+} from "@/lib/auth/authorize";
 import { writeAuditTrail } from "@/modules/siklus-pengeluaran/audit-trail/audit-trail.writer";
 import {
   createJurnalProduksiSchema,
@@ -18,7 +21,7 @@ type RouteContext = {
 
 export async function GET(_request: Request, context: RouteContext) {
   try {
-    const auth = await requireAuthorization("produksi", "journals:read");
+    const auth = await requireFinanceCycleRead("produksi", "journals:read");
     if (!auth.authorized) return auth.response;
 
     const { id } = await context.params;
@@ -69,7 +72,10 @@ export async function GET(_request: Request, context: RouteContext) {
 
 export async function PATCH(request: Request, context: RouteContext) {
   try {
-    const auth = await requireAuthorization("produksi", "journals:write");
+    const auth = await requireNonFinanceMutationAuthorization(
+      "produksi",
+      "journals:write",
+    );
     if (!auth.authorized) return auth.response;
 
     const { id } = await context.params;

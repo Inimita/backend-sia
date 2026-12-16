@@ -1,6 +1,10 @@
 
 import * as repository from "./payroll.repository";
 import {
+  summarizePayrollJournalRows,
+  summarizePayrollRows,
+} from "../reports/summary";
+import {
   createPenggajianSchema,
   generateDraftPenggajianSchema,
   updatePenggajianSchema,
@@ -481,6 +485,16 @@ export async function getAllPenggajian(filters?: {
   status?: PayrollStatus;
 }) {
   return repository.findAll(filters);
+}
+
+export async function getPayrollSummary() {
+  const rows = await repository.findPayrollSummaryRows();
+  return summarizePayrollRows(rows);
+}
+
+export async function getPayrollJournalSummary() {
+  const rows = await repository.findPayrollJournalSummaryRows();
+  return summarizePayrollJournalRows(rows);
 }
 
 export async function getPenggajianById(id: number) {

@@ -1,10 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ZodError } from "zod";
-import { requireAuthorization } from "@/lib/auth/authorize";
+import {
+  requireNonFinanceMutationAuthorization,
+  requirePayrollSensitiveRead,
+} from "@/lib/auth/authorize";
 import * as jurnalService from "@/modules/penggajian/jurnal/jurnal.service";
 
 export async function GET(req: NextRequest) {
-  const auth = await requireAuthorization("penggajian", "cycle:read");
+  const auth = await requirePayrollSensitiveRead();
   if (!auth.authorized) {
     return auth.response;
   }
@@ -28,6 +31,14 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  const auth = await requireNonFinanceMutationAuthorization(
+    "penggajian",
+    "payroll:calculate",
+  );
+  if (!auth.authorized) {
+    return auth.response;
+  }
+
   try {
     const body = await req.json();
     const data = await jurnalService.createJurnal(body);

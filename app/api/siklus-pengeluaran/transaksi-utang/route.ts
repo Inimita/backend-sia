@@ -3,14 +3,17 @@ import { writeAuditTrail } from "@/modules/siklus-pengeluaran/audit-trail/audit-
 import { NextRequest, NextResponse } from "next/server";
 import { ZodError } from "zod";
 
-import { requireAuthorization } from "@/lib/auth/authorize";
+import {
+  requireAuthorization,
+  requireFinanceCycleRead,
+} from "@/lib/auth/authorize";
 import {
   listTransaksiUtang,
   createTransaksiUtang,
 } from "@/modules/siklus-pengeluaran/transaksi-utang/transaksi-utang.service";
 
 export async function GET(request: NextRequest) {
-  const auth = await requireAuthorization(
+  const auth = await requireFinanceCycleRead(
     "pengeluaran",
     "cycle:read",
   );

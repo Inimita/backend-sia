@@ -55,6 +55,8 @@ Dokumen ini menjadi referensi kontrak integrasi Frontend (`PendapatanView`, `Cus
 
 > `SYSTEM_ADMIN` dan `HR_PAYROLL_STAFF` tidak memiliki business duty pada siklus `pendapatan` dan selalu ditolak `403 SYSTEM_ADMIN_FORBIDDEN` pada endpoint bisnis.
 
+> Akses lintas siklus `FINANCE_STAFF` bersifat read-only dan hanya berlaku pada endpoint laporan/jurnal yang ditandai untuk kebutuhan Laporan. Untuk siklus pendapatan, endpoint invoice, penerimaan kas, dan aging tetap `GET`; operasi tulis tetap memerlukan assignment dan duty masing-masing.
+
 ### 2.2. Header Mode Isolasi (`REVENUE_USE_CORE_STUBS="true"`)
 
 | Header | Wajib | Contoh Nilai | Keterangan |

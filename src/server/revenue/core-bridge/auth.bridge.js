@@ -8,6 +8,9 @@
  * (TIDAK PERNAH dari request body atau query string).
  */
 
+import { createServerClient } from "@supabase/ssr";
+import { cookies } from "next/headers";
+import { getSupabaseAdmin } from "../infra/supabase-admin.js";
 import {
   forbiddenError,
   serviceUnavailableError,
@@ -204,19 +207,161 @@ function resolveStubActorFromHeaders(request) {
 }
 
 /**
+ * Mengambil konteks `actor` terverifikasi dari session Supabase Auth + Core DB.
+ * @param {Request} request
+ */
+async function resolveSupabaseActorFromRequest(request) {
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+
+  if (!supabaseUrl || !supabaseAnonKey) {
+    throw serviceUnavailableError(
+      "Konfigurasi Supabase Auth belum tersedia di server.",
+      "SUPABASE_AUTH_ENV_MISSING",
+    );
+  }
+
+  let authUser = null;
+  const authHeader = request.headers.get("authorization");
+  const bearerToken =
+    authHeader && authHeader.toLowerCase().startsWith("bearer ")
+      ? authHeader.slice(7).trim()
+      : null;
+
+  if (bearerToken) {
+    const supabaseAdmin = getSupabaseAdmin();
+    const { data, error } = await supabaseAdmin.auth.getUser(bearerToken);
+    if (!error && data?.user) {
+      authUser = data.user;
+    }
+  } else {
+    const cookieStore = await cookies();
+    const supabase = createServerClient(supabaseUrl, supabaseAnonKey, {
+      cookies: {
+        getAll() {
+          return cookieStore.getAll();
+        },
+        setAll(cookiesToSet) {
+          try {
+            cookiesToSet.forEach(({ name, value, options }) => {
+              cookieStore.set(name, value, options);
+            });
+          } catch {
+            // Abaikan bila dipanggil dalam konteks read-only.
+          }
+        },
+      },
+    });
+    const { data, error } = await supabase.auth.getUser();
+    if (!error && data?.user) {
+      authUser = data.user;
+    }
+  }
+
+  if (!authUser) {
+    throw unauthenticatedError(
+      "Unauthorized. Silakan login terlebih dahulu.",
+      "UNAUTHENTICATED",
+    );
+  }
+
+  const supabaseAdmin = getSupabaseAdmin();
+  const { data: user, error: userError } = await supabaseAdmin
+    .from("users")
+    .select("id_user, is_active, id_role")
+    .eq("auth_user_id", authUser.id)
+    .maybeSingle();
+
+  if (userError) {
+    throw serviceUnavailableError(
+      "Gagal memuat data pengguna dari database Core.",
+      "CORE_USER_LOOKUP_FAILED",
+    );
+  }
+
+  if (!user) {
+    throw forbiddenError("Akun pengguna tidak ditemukan.", "USER_NOT_FOUND");
+  }
+
+  const { data: role, error: roleError } = await supabaseAdmin
+    .from("roles")
+    .select("kode_role")
+    .eq("id_role", user.id_role)
+    .maybeSingle();
+
+  if (roleError || !role) {
+    throw forbiddenError("Role pengguna tidak dikenali.", "INVALID_ROLE");
+  }
+
+  const { data: assignments, error: assignmentError } = await supabaseAdmin
+    .from("cycle_assignments")
+    .select("id_assignment, siklus")
+    .eq("id_user", user.id_user)
+    .eq("is_active", true);
+
+  if (assignmentError) {
+    throw serviceUnavailableError(
+      "Gagal memuat penugasan siklus pengguna.",
+      "CORE_ASSIGNMENT_LOOKUP_FAILED",
+    );
+  }
+
+  const cycles = (assignments ?? []).map((a) => a.siklus);
+  const revenueAssignment = (assignments ?? []).find(
+    (a) => a.siklus === REVENUE_CYCLE_ID,
+  );
+
+  let assignedDuties = [];
+  if (revenueAssignment) {
+    const { data: dutyRows, error: dutyError } = await supabaseAdmin
+      .from("assignment_duties")
+      .select("duties!inner(kode_duty, siklus)")
+      .eq("id_assignment", revenueAssignment.id_assignment)
+      .eq("duties.siklus", REVENUE_CYCLE_ID);
+
+    if (dutyError) {
+      throw serviceUnavailableError(
+        "Gagal memuat daftar duty pengguna.",
+        "CORE_DUTY_LOOKUP_FAILED",
+      );
+    }
+
+    assignedDuties = (dutyRows ?? []).flatMap((row) => {
+      const relations = Array.isArray(row.duties)
+        ? row.duties
+        : row.duties
+          ? [row.duties]
+          : [];
+      return relations.map((d) => d.kode_duty);
+    });
+  }
+
+  const eligibleDuties = ROLE_ELIGIBLE_DUTIES[role.kode_role] ?? [];
+  const effectiveDuties = [...new Set(assignedDuties)].filter((duty) =>
+    eligibleDuties.includes(duty),
+  );
+
+  return Object.freeze({
+    userId: authUser.id.toLowerCase(),
+    appUserId: user.id_user,
+    role: role.kode_role,
+    active: user.is_active === true,
+    cycles: Object.freeze(cycles),
+    duties: Object.freeze(effectiveDuties),
+    isStub: false,
+  });
+}
+
+/**
  * Mengambil konteks `actor` terverifikasi dari request server.
  * @param {Request} request
  */
 export async function resolveActor(request) {
-  if (isStubMode()) {
+  if (isStubMode() && request.headers.get("x-dev-user-id")) {
     return resolveStubActorFromHeaders(request);
   }
 
-  // Titik sambung ke session Supabase + tabel Core app_users / cycle_assignments pada migrasi 019
-  throw serviceUnavailableError(
-    "Auth bridge Core belum disambungkan (aktifkan REVENUE_USE_CORE_STUBS=\"true\" saat pengembangan terisolasi).",
-    "CORE_AUTH_BRIDGE_NOT_CONNECTED",
-  );
+  return resolveSupabaseActorFromRequest(request);
 }
 
 /**
@@ -265,9 +410,12 @@ export function assertDuty(actor, duty, customMessage) {
  * active === true AND role eligible AND cycle === 'pendapatan' AND exact duty match.
  * `SYSTEM_ADMIN` dan `HR_PAYROLL_STAFF` selalu ditolak dengan `403 SYSTEM_ADMIN_FORBIDDEN`.
  * @param {any} actor
- * @param {{ duty?: string, anyOfDuties?: string[] }} [requirements]
+ * @param {{ duty?: string, anyOfDuties?: string[], financeReadOnly?: boolean }} [requirements]
  */
-export function assertAuthorized(actor, { duty, anyOfDuties } = {}) {
+export function assertAuthorized(
+  actor,
+  { duty, anyOfDuties, financeReadOnly = false } = {},
+) {
   if (!actor) {
     throw unauthenticatedError();
   }
@@ -288,6 +436,14 @@ export function assertAuthorized(actor, { duty, anyOfDuties } = {}) {
       `Role ${actor.role} tidak memiliki wewenang operasional maupun approval bisnis pada siklus "${REVENUE_CYCLE_ID}".`,
       "SYSTEM_ADMIN_FORBIDDEN",
     );
+  }
+
+  if (
+    financeReadOnly &&
+    actor.role === ROLES.FINANCE_STAFF &&
+    duty === REVENUE_DUTIES.CYCLE_READ
+  ) {
+    return;
   }
 
   if (!Array.isArray(actor.cycles) || !actor.cycles.includes(REVENUE_CYCLE_ID)) {
@@ -349,6 +505,7 @@ export function withRevenueAuth(options, handler) {
       assertAuthorized(actor, {
         duty: options?.duty,
         anyOfDuties: options?.anyOfDuties,
+        financeReadOnly: options?.financeReadOnly,
       });
 
       const resolvedParams = routeContext?.params ? await routeContext.params : {};

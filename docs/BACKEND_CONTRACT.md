@@ -3,7 +3,8 @@
 ## 1. Identity & Authorization Model
 - **Roles:** `SYSTEM_ADMIN`, `OPERATIONS_STAFF`, `FINANCE_STAFF`, `HR_PAYROLL_STAFF`, `MANAGER_APPROVER`.
 - **Cycle ID:** `pendapatan`.
-- **Authorization Rule:** `active === true` AND `role` eligible AND explicit `cycle: "pendapatan"` assignment AND exact `duty` match.
+- **Default Authorization Rule:** `active === true` AND `role` eligible AND explicit `cycle: "pendapatan"` assignment AND exact `duty` match.
+- **Cross-cycle Finance reads:** `FINANCE_STAFF` may read designated report/journal GET endpoints across cycles without per-cycle assignments. This is read-only: Finance is explicitly denied report/journal mutations, while other roles retain their assigned role and duty checks. Individual payroll/bank data remain protected.
 
 ### Pemetaan Duties Siklus `pendapatan`
 - **`OPERATIONS_STAFF`:** `cycle:read`, `customers:read`, `customers:write`, `sales_orders:read`, `sales_orders:write`, `dispatches:read`, `dispatches:write`, `returns:read`, `returns:write`, `returns:inspect`.
@@ -29,3 +30,19 @@
 - **Status Codes:** `401` (unauthenticated), `403` (forbidden / SoD violation), `409` (`expectedVersion` conflict), `422` (validation / business rule violation).
 - **Money:** IDR minor units (`100 = Rp1`).
 - **Dates:** Timestamps in UTC ISO-8601; business dates in `YYYY-MM-DD` (Asia/Jakarta).
+
+## 4. Read-only Finance Reports and Journals
+
+- `GET /api/siklus-pendapatan/akuntansi/jurnal` and
+  `GET /api/siklus-pendapatan/akuntansi/jurnal/{id}` read only journals whose
+  `siklus` is `pendapatan`. Optional `periode=YYYY-MM` selects a month.
+- Finance Staff may use the designated Finance read guard across cycles;
+  other roles require their exact `journals:read` assignment. These routes
+  expose no create, update, delete, approval, verification, or posting method.
+- Finance Staff are denied create/update/post endpoints for journals and
+  reports even if a mutation duty is present; this does not change other roles'
+  authorization flow.
+- Payroll totals and journal summaries use
+  `GET /api/penggajian/payroll/summary` and
+  `GET /api/penggajian/jurnal/ringkasan`. Person-level payroll/journal data
+  requires `salary:read`; Finance without that duty receives only summaries.

@@ -8,23 +8,22 @@ import {
 } from "@/modules/siklus-pengeluaran/akuntansi/akuntansi.service";
 
 import {
-  requireAuthorization,
+  requireFinanceCycleRead,
   requireSystemAdmin,
 } from "@/lib/auth/authorize";
 
 // GET: Mengambil daftar jurnal
 export async function GET(request: NextRequest) {
   try {
-    const auth = await requireAuthorization("pengeluaran", "cycle:read");
+    const auth = await requireFinanceCycleRead("pengeluaran", "journals:read");
 
     if (!auth.authorized) {
       return auth.response;
     }
 
     const query = Object.fromEntries(
-      request.nextUrl.searchParams.entries()
+      request.nextUrl.searchParams.entries(),
     );
-
     const data = await listJurnal(query);
 
     return NextResponse.json(
@@ -36,6 +35,17 @@ export async function GET(request: NextRequest) {
       { status: 200 }
     );
   } catch (error: unknown) {
+    if (error instanceof ZodError) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: "Parameter jurnal tidak valid",
+          errors: error.issues,
+        },
+        { status: 400 },
+      );
+    }
+
     console.error("GET JURNAL ERROR:", error);
 
     return NextResponse.json(

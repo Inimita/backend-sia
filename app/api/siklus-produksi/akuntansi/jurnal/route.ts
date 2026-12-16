@@ -2,7 +2,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z, ZodError } from "zod";
 
-import { requireAuthorization } from "@/lib/auth/authorize";
+import {
+  requireFinanceCycleRead,
+  requireNonFinanceMutationAuthorization,
+} from "@/lib/auth/authorize";
 import { writeAuditTrail } from "@/modules/siklus-pengeluaran/audit-trail/audit-trail.writer";
 
 import {
@@ -45,7 +48,7 @@ function errorMessage(error: unknown): string {
 // GET: Daftar jurnal produksi
 export async function GET(request: NextRequest) {
   try {
-    const auth = await requireAuthorization("produksi", "journals:read");
+    const auth = await requireFinanceCycleRead("produksi", "journals:read");
     if (!auth.authorized) return auth.response;
 
     const params = request.nextUrl.searchParams;
@@ -96,7 +99,10 @@ export async function GET(request: NextRequest) {
 // POST: Membuat jurnal produksi berstatus Draft
 export async function POST(request: NextRequest) {
   try {
-    const auth = await requireAuthorization("produksi", "journals:write");
+    const auth = await requireNonFinanceMutationAuthorization(
+      "produksi",
+      "journals:write",
+    );
     if (!auth.authorized) return auth.response;
 
     let body: unknown;
