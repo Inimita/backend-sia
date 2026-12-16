@@ -36,6 +36,9 @@ export interface ProductionOrder {
 export interface CreateOrderInput {
   id_order: string;
   id_rencana: number;
+  mps_code: string;
+  production_line: string;
+  shift_label: string;
   tanggal_order?: string | null;
   target_quantity?: number | null;
   actual_quantity?: number | null;

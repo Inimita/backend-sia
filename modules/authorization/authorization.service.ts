@@ -43,6 +43,16 @@ export async function authorizeDuty(
     };
   }
 
+  if (siklus === "produksi" && kode_duty === "journals:write") {
+    const roleCode = await repository.findRoleCode(user.id_role);
+    if (roleCode === "FINANCE_STAFF") {
+      return {
+        allowed: false,
+        message: "PRODUCTION_JOURNAL_WRITE_AUTOMATED",
+      };
+    }
+  }
+
   // 4. Cari assignment aktif user pada siklus
   const assignment = await repository.findActiveAssignment(
     user.id_user,
@@ -53,6 +63,25 @@ export async function authorizeDuty(
     return {
       allowed: false,
       message: "CYCLE_ASSIGNMENT_NOT_FOUND",
+    };
+  }
+
+  // Jurnal Produksi dapat dibaca oleh seluruh anggota aktif siklus produksi,
+  // sedangkan jurnal hanya dapat ditulis oleh role yang diizinkan dan memiliki
+  // assignment produksi aktif.
+  if (
+    siklus === "produksi" &&
+    (kode_duty === "journals:read" || kode_duty === "journals:write")
+  ) {
+    return {
+      allowed: true,
+      message: "AUTHORIZED",
+      context: {
+        id_user: user.id_user,
+        id_role: user.id_role,
+        siklus,
+        id_assignment: assignment.id_assignment,
+      },
     };
   }
 

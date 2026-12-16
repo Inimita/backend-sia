@@ -2,13 +2,16 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   async headers() {
+    const frontendUrl =
+      process.env.FRONTEND_URL?.trim() || "https://ultrajaya.vercel.app";
+
     return [
       {
         source: "/api/:path*",
         headers: [
           {
             key: "Access-Control-Allow-Origin",
-            value: "http://localhost:3000",
+            value: frontendUrl.replace(/\/+$/, ""),
           },
           {
             key: "Access-Control-Allow-Credentials",

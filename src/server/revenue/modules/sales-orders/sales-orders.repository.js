@@ -2,12 +2,9 @@
  * Repository Akses Data `sales_orders` & Sub-Tabel Terkait via Supabase Admin Client
  */
 
-import {
-  fromMinorBigIntToSafeInt,
-  numericStringToMinorBigInt,
-} from "../../core-bridge/money.bridge.js";
 import { getSupabaseAdmin } from "../../infra/supabase-admin.js";
 import { mapDatabaseError } from "../../lib/errors.js";
+import { computeSingleCustomerExposure } from "../customers/credit-exposure.js";
 
 const SO_HEADER_COLUMNS = [
   "so_id",
@@ -73,19 +70,6 @@ const CREDIT_APPROVAL_COLUMNS = [
   "version",
 ].join(", ");
 
-const RELEASED_SO_STATUSES = new Set([
-  "CONFIRMED",
-  "PROCESSING",
-  "PARTIALLY_DELIVERED",
-  "DELIVERED",
-]);
-
-const OPEN_AR_INVOICE_STATUSES = new Set([
-  "ISSUED",
-  "PARTIALLY_PAID",
-  "OVERDUE",
-]);
-
 function sanitizeSearchKeyword(rawSearch) {
   if (!rawSearch) return "";
   return rawSearch.replace(/[,%()]/g, " ").trim();
@@ -122,6 +106,7 @@ function applySalesOrderListFilters(queryBuilder, filters) {
 
 /**
  * Mengambil halaman daftar Sales Orders beserta total eksak yang konsisten.
+ * Join tabel `customers` dilakukan dalam 1 query PostgREST (tanpa N+1).
  */
 export async function findSalesOrdersPage({
   search,
@@ -250,218 +235,11 @@ export async function findCustomerForOrder(customerId) {
 }
 
 /**
- * Menghitung Prior Credit Exposure customer sebelum SO baru ditambahkan sesuai kontrak:
- * `Exposure = max(0, Outstanding AR Invoices + Unbilled Released SO - Unallocated Validated Receipts)`
- * Seluruh aritmetika dijalankan murni menggunakan BigInt (tanpa floating-point).
- *
+ * Delegasi ke kalkulator bersama `credit-exposure.js` agar rumus identik 100% dengan `customers`.
  * @param {number | string} customerId
- * @returns {Promise<{
- *   outstandingArMinor: number,
- *   unbilledReleasedSoMinor: number,
- *   unallocatedReceiptsMinor: number,
- *   priorExposureMinor: number
- * }>}
  */
 export async function computeCustomerPriorExposure(customerId) {
-  const supabase = getSupabaseAdmin();
-  const customerIdStr = String(customerId);
-
-  const [soResult, validatedReceiptsResult] = await Promise.all([
-    supabase
-      .from("sales_orders")
-      .select("so_id, total_amount, order_status")
-      .eq("customer_id", customerIdStr)
-      .neq("order_status", "CANCELLED"),
-    supabase
-      .from("cash_receipts")
-      .select("receipt_id, amount_received")
-      .eq("customer_id", customerIdStr)
-      .eq("receipt_status", "VALIDATED"),
-  ]);
-
-  if (soResult.error) throw mapDatabaseError(soResult.error);
-  if (validatedReceiptsResult.error) {
-    throw mapDatabaseError(validatedReceiptsResult.error);
-  }
-
-  const customerSos = soResult.data ?? [];
-  const validatedReceipts = validatedReceiptsResult.data ?? [];
-
-  const soIds = customerSos.map((row) => row.so_id);
-  const validatedReceiptIdSet = new Set(
-    validatedReceipts.map((row) => String(row.receipt_id)),
-  );
-  const validatedReceiptIds = validatedReceipts.map((row) => row.receipt_id);
-
-  /** @type {Array<{ do_id: any, so_id: any }>} */
-  let deliveryOrders = [];
-  if (soIds.length > 0) {
-    const doResult = await supabase
-      .from("delivery_orders")
-      .select("do_id, so_id")
-      .in("so_id", soIds)
-      .neq("delivery_status", "CANCELLED");
-
-    if (doResult.error) throw mapDatabaseError(doResult.error);
-    deliveryOrders = doResult.data ?? [];
-  }
-
-  const doToSoMap = new Map(
-    deliveryOrders.map((row) => [String(row.do_id), String(row.so_id)]),
-  );
-  const doIds = deliveryOrders.map((row) => row.do_id);
-
-  /** @type {Array<{ invoice_id: any, do_id: any, total_amount: string, invoice_status: string }>} */
-  let activeInvoices = [];
-  if (doIds.length > 0) {
-    const invResult = await supabase
-      .from("invoices")
-      .select("invoice_id, do_id, total_amount, invoice_status")
-      .in("do_id", doIds)
-      .not("invoice_status", "in", '("DRAFT","CANCELLED")');
-
-    if (invResult.error) throw mapDatabaseError(invResult.error);
-    activeInvoices = invResult.data ?? [];
-  }
-
-  const invoiceIds = activeInvoices.map((inv) => inv.invoice_id);
-
-  const [invAllocResult, creditNotesResult, receiptAllocResult] =
-    await Promise.all([
-      invoiceIds.length > 0
-        ? supabase
-            .from("receipt_allocations")
-            .select("invoice_id, receipt_id, applied_amount")
-            .in("invoice_id", invoiceIds)
-        : Promise.resolve({ data: [], error: null }),
-      invoiceIds.length > 0
-        ? supabase
-            .from("credit_notes")
-            .select("invoice_id, cn_amount")
-            .in("invoice_id", invoiceIds)
-        : Promise.resolve({ data: [], error: null }),
-      validatedReceiptIds.length > 0
-        ? supabase
-            .from("receipt_allocations")
-            .select("receipt_id, applied_amount")
-            .in("receipt_id", validatedReceiptIds)
-        : Promise.resolve({ data: [], error: null }),
-    ]);
-
-  if (invAllocResult.error) throw mapDatabaseError(invAllocResult.error);
-  if (creditNotesResult.error) throw mapDatabaseError(creditNotesResult.error);
-  if (receiptAllocResult.error) throw mapDatabaseError(receiptAllocResult.error);
-
-  // 1. Peta pembayaran VALIDATED & credit note per invoice_id + akumulasi tagihan per so_id
-  /** @type {Map<string, bigint>} */
-  const paidPerInvoiceBig = new Map();
-  for (const alloc of invAllocResult.data ?? []) {
-    // Hanya hitung alokasi dari cash receipt yang sudah VALIDATED
-    if (!validatedReceiptIdSet.has(String(alloc.receipt_id))) continue;
-    const invKey = String(alloc.invoice_id);
-    const prev = paidPerInvoiceBig.get(invKey) ?? 0n;
-    paidPerInvoiceBig.set(
-      invKey,
-      prev + numericStringToMinorBigInt(alloc.applied_amount, "appliedAmount"),
-    );
-  }
-
-  /** @type {Map<string, bigint>} */
-  const creditedPerInvoiceBig = new Map();
-  for (const cn of creditNotesResult.data ?? []) {
-    const invKey = String(cn.invoice_id);
-    const prev = creditedPerInvoiceBig.get(invKey) ?? 0n;
-    creditedPerInvoiceBig.set(
-      invKey,
-      prev + numericStringToMinorBigInt(cn.cn_amount, "cnAmount"),
-    );
-  }
-
-  /** @type {Map<string, bigint>} */
-  const billedPerSoBig = new Map();
-  let outstandingArBig = 0n;
-
-  for (const inv of activeInvoices) {
-    const invTotalBig = numericStringToMinorBigInt(
-      inv.total_amount,
-      "invoiceTotal",
-    );
-    const soKey = doToSoMap.get(String(inv.do_id));
-    if (soKey) {
-      billedPerSoBig.set(soKey, (billedPerSoBig.get(soKey) ?? 0n) + invTotalBig);
-    }
-
-    if (OPEN_AR_INVOICE_STATUSES.has(inv.invoice_status)) {
-      const invKey = String(inv.invoice_id);
-      const paidBig = paidPerInvoiceBig.get(invKey) ?? 0n;
-      const creditedBig = creditedPerInvoiceBig.get(invKey) ?? 0n;
-      const remainingInvBig = invTotalBig - paidBig - creditedBig;
-      if (remainingInvBig > 0n) {
-        outstandingArBig += remainingInvBig;
-      }
-    }
-  }
-
-  // 2. Hitung Unbilled Released SO (tanpa double-counting terhadap invoice yang sudah terbit)
-  let unbilledReleasedSoBig = 0n;
-  for (const so of customerSos) {
-    if (!RELEASED_SO_STATUSES.has(so.order_status)) continue;
-    const soTotalBig = numericStringToMinorBigInt(so.total_amount, "soTotal");
-    const alreadyBilledBig = billedPerSoBig.get(String(so.so_id)) ?? 0n;
-    const unbilledBig = soTotalBig - alreadyBilledBig;
-    if (unbilledBig > 0n) {
-      unbilledReleasedSoBig += unbilledBig;
-    }
-  }
-
-  // 3. Hitung Unallocated Validated Receipts
-  /** @type {Map<string, bigint>} */
-  const allocatedPerReceiptBig = new Map();
-  for (const alloc of receiptAllocResult.data ?? []) {
-    const rKey = String(alloc.receipt_id);
-    allocatedPerReceiptBig.set(
-      rKey,
-      (allocatedPerReceiptBig.get(rKey) ?? 0n) +
-        numericStringToMinorBigInt(alloc.applied_amount, "appliedAmount"),
-    );
-  }
-
-  let unallocatedReceiptsBig = 0n;
-  for (const receipt of validatedReceipts) {
-    const receivedBig = numericStringToMinorBigInt(
-      receipt.amount_received,
-      "amountReceived",
-    );
-    const allocatedBig =
-      allocatedPerReceiptBig.get(String(receipt.receipt_id)) ?? 0n;
-    const unallocatedBig = receivedBig - allocatedBig;
-    if (unallocatedBig > 0n) {
-      unallocatedReceiptsBig += unallocatedBig;
-    }
-  }
-
-  const rawPriorExposureBig =
-    outstandingArBig + unbilledReleasedSoBig - unallocatedReceiptsBig;
-  const priorExposureBig = rawPriorExposureBig > 0n ? rawPriorExposureBig : 0n;
-
-  return {
-    outstandingArMinor: fromMinorBigIntToSafeInt(
-      outstandingArBig,
-      "outstandingAr",
-    ),
-    unbilledReleasedSoMinor: fromMinorBigIntToSafeInt(
-      unbilledReleasedSoBig,
-      "unbilledReleasedSo",
-    ),
-    unallocatedReceiptsMinor: fromMinorBigIntToSafeInt(
-      unallocatedReceiptsBig,
-      "unallocatedReceipts",
-    ),
-    priorExposureMinor: fromMinorBigIntToSafeInt(
-      priorExposureBig,
-      "creditExposure",
-    ),
-  };
+  return computeSingleCustomerExposure(customerId);
 }
 
 /**

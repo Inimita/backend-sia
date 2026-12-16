@@ -1,7 +1,8 @@
 /**
  * Route Handler: `/api/revenue/sales-orders/[soId]/discount-approval`
- * - POST : Keputusan otorisasi diskon > 5% oleh `MANAGER_APPROVER` (`sales_orders:approve`)
- *          Wajib `Idempotency-Key`, `expectedVersion`, dan `notCreator` (SoD -> 403).
+ * - OPTIONS : Preflight CORS (`204 No Content`)
+ * - POST    : Keputusan otorisasi diskon > 5% (`sales_orders:approve`: `FINANCE_STAFF` / `MANAGER_APPROVER`)
+ *             Wajib `Idempotency-Key`, `expectedVersion`, dan `notCreator` (SoD -> 403).
  */
 
 import {
@@ -9,10 +10,15 @@ import {
   withRevenueAuth,
 } from "../../../../../../src/server/revenue/core-bridge/auth.bridge.js";
 import {
+  handleCorsPreflight,
   jsonResponse,
   parseJsonBody,
 } from "../../../../../../src/server/revenue/lib/http.js";
 import { decideDiscountApproval } from "../../../../../../src/server/revenue/modules/sales-orders/sales-orders.service.js";
+
+export function OPTIONS(request) {
+  return handleCorsPreflight(request);
+}
 
 export const POST = withRevenueAuth(
   {

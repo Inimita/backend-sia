@@ -1,18 +1,33 @@
+
 import { supabaseAdmin } from "@/lib/supabase/admin";
 
-export async function findMrpSummary() {
+export async function findMrpOrders() {
   const { data, error } = await supabaseAdmin
-    .from("bahan")
-    .select(
-      `
-      bahan_id,
-      nama_bahan,
-      satuan,
-      stok_saat_ini,
-      detail_bom(jumlah_kebutuhan, satuan)
-    `
-    )
-    .order("bahan_id", { ascending: true });
+    .from("production_order")
+    .select(`
+      id_order,
+      target_quantity,
+      status_order,
+      rencana_produksi(
+        bom(
+          detail_bom(
+            jumlah_kebutuhan,
+            bahan(
+              bahan_id,
+              nama_bahan,
+              satuan,
+              stok_saat_ini
+            )
+          )
+        )
+      )
+    `)
+    .in("status_order", [
+      "Kekurangan bahan",
+      "Menunggu bahan (FPBB)",
+      "Siap dirilis",
+    ])
+    .order("id_order", { ascending: true });
 
   if (error) throw error;
   return data;

@@ -12,6 +12,7 @@ import {
   checkStockAvailability,
   releaseStockReservation,
   reserveStock,
+  verifyDispatchableStock,
 } from "../../core-bridge/inventory.bridge.js";
 import {
   addMinor,
@@ -63,7 +64,9 @@ import {
   discountRateToBps,
   listSalesOrdersQuerySchema,
   STANDARD_DISCOUNT_LIMIT_BPS,
+  verifySalesOrderStockBodySchema,
 } from "./sales-orders.schema.js";
+import { findSalesOrderShipmentContext } from "../delivery-orders/delivery-orders.repository.js";
 
 function generateSalesOrderNumber(soDate) {
   const compactDate = soDate.replaceAll("-", "");
@@ -680,4 +683,116 @@ export async function confirmSalesOrder(
   });
 
   return afterDto;
+}
+
+const VERIFIABLE_SO_STATUSES = new Set(["CONFIRMED", "PARTIALLY_DELIVERED"]);
+
+/**
+ * Memverifikasi ketersediaan stok gudang untuk seluruh sisa item pada Sales Order
+ * berstatus `CONFIRMED` atau `PARTIALLY_DELIVERED`, serta mencatat log verifikasi ke `public.stock_checks`
+ * (`POST /api/revenue/sales-orders/[soId]/verify-stock`).
+ *
+ * @param {unknown} rawSoId
+ * @param {unknown} rawBody
+ * @param {{ userId: string, role: string }} actor
+ * @param {string | null} [idempotencyKey]
+ */
+export async function verifySalesOrderStock(
+  rawSoId,
+  rawBody,
+  actor,
+  idempotencyKey = null,
+) {
+  const soId = validateBigIntPathParam(rawSoId, "id");
+  const body = validateWithSchema(verifySalesOrderStockBodySchema, rawBody ?? {});
+
+  const soContext = await findSalesOrderShipmentContext(soId);
+  if (!soContext) {
+    throw notFoundError(
+      `Sales Order dengan ID ${soId} tidak ditemukan.`,
+      "SALES_ORDER_NOT_FOUND",
+    );
+  }
+
+  const currentStatus = soContext.soRow.order_status;
+  if (!VERIFIABLE_SO_STATUSES.has(currentStatus)) {
+    throw conflictError(
+      `Verifikasi stok pengiriman hanya diizinkan pada Sales Order berstatus CONFIRMED atau PARTIALLY_DELIVERED (status saat ini: ${currentStatus}).`,
+      "INVALID_SO_STATUS",
+    );
+  }
+
+  /** @type {Map<number, number>} */
+  const shippedByProduct = new Map();
+  for (const shipped of soContext.shippedDetails) {
+    const pid = Number(shipped.product_id);
+    shippedByProduct.set(
+      pid,
+      (shippedByProduct.get(pid) ?? 0) + Number(shipped.qty_shipped),
+    );
+  }
+
+  const itemsToVerify = soContext.soDetailRows.map((row) => {
+    const productId = Number(row.product_id);
+    const orderedQty = Number(row.quantity);
+    const alreadyShippedQty = shippedByProduct.get(productId) ?? 0;
+    const remainingQty = Math.max(0, orderedQty - alreadyShippedQty);
+
+    return {
+      salesOrderItemId: Number(row.so_detail_id),
+      productId,
+      orderedQty,
+      alreadyShippedQty,
+      remainingQty,
+    };
+  });
+
+  const verificationItems = await verifyDispatchableStock(itemsToVerify);
+  const allSufficient = verificationItems.every((item) => item.isSufficient);
+
+  // Catat log verifikasi ke tabel public.stock_checks
+  const insertedChecks = await insertStockCheckRows(
+    buildStockCheckInsertRows(soId, verificationItems, actor.userId),
+  );
+
+  const verifiedAt = new Date().toISOString();
+  const responseDto = {
+    salesOrderId: Number(soContext.soRow.so_id),
+    soId: Number(soContext.soRow.so_id),
+    soNumber: soContext.soRow.so_number,
+    orderStatus: currentStatus,
+    warehouseId: body.warehouseId ?? null,
+    verifiedByUserId: actor.userId,
+    verifiedAt,
+    allSufficient,
+    stockCheckIds: insertedChecks.map((row) => Number(row.check_id)),
+    items: verificationItems.map((item) => ({
+      salesOrderItemId: item.salesOrderItemId,
+      productId: item.productId,
+      sku: item.sku,
+      orderedQty: item.orderedQty,
+      alreadyShippedQty: item.alreadyShippedQty,
+      remainingQty: item.remainingQty,
+      availableStock: item.availableStock,
+      isSufficient: item.isSufficient,
+      shortageQty: item.shortageQty,
+      availabilityResult: item.availabilityResult,
+    })),
+  };
+
+  await appendAuditLog({
+    actor,
+    action: "SALES_ORDER_STOCK_VERIFIED",
+    entityType: "sales_orders",
+    entityId: responseDto.salesOrderId,
+    before: null,
+    after: responseDto,
+    metadata: {
+      idempotencyKey,
+      allSufficient,
+      notes: body.notes ?? null,
+    },
+  });
+
+  return responseDto;
 }

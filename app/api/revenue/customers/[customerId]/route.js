@@ -1,7 +1,8 @@
 /**
  * Route Handler: `/api/revenue/customers/[customerId]`
- * - GET   : Detail satu customer
- * - PATCH : Update profil customer (`customers:write`) & pengaturan kredit (`credit:manage`) dengan `expectedVersion`
+ * - OPTIONS : Preflight CORS (`204 No Content`)
+ * - GET     : Detail satu customer + `activeExposure` (`cycle:read`)
+ * - PATCH   : Update profil customer (`sales_orders:write`) & pengaturan kredit/status (`sales_orders:approve`)
  */
 
 import {
@@ -9,6 +10,7 @@ import {
   withRevenueAuth,
 } from "../../../../../src/server/revenue/core-bridge/auth.bridge.js";
 import {
+  handleCorsPreflight,
   jsonResponse,
   parseJsonBody,
 } from "../../../../../src/server/revenue/lib/http.js";
@@ -17,14 +19,13 @@ import {
   updateCustomer,
 } from "../../../../../src/server/revenue/modules/customers/customers.service.js";
 
+export function OPTIONS(request) {
+  return handleCorsPreflight(request);
+}
+
 export const GET = withRevenueAuth(
   {
-    anyOfDuties: [
-      REVENUE_DUTIES.CUSTOMERS_READ,
-      REVENUE_DUTIES.REVENUE_READ,
-      REVENUE_DUTIES.RECEIVABLES_READ,
-      REVENUE_DUTIES.CREDIT_MANAGE,
-    ],
+    duty: REVENUE_DUTIES.CYCLE_READ,
   },
   async (_request, { params }) => {
     const detail = await getCustomerDetail(params?.customerId);
@@ -35,8 +36,8 @@ export const GET = withRevenueAuth(
 export const PATCH = withRevenueAuth(
   {
     anyOfDuties: [
-      REVENUE_DUTIES.CUSTOMERS_WRITE,
-      REVENUE_DUTIES.CREDIT_MANAGE,
+      REVENUE_DUTIES.SALES_ORDERS_WRITE,
+      REVENUE_DUTIES.SALES_ORDERS_APPROVE,
     ],
   },
   async (request, { actor, params }) => {
