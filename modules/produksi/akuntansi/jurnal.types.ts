@@ -44,6 +44,8 @@ export interface JurnalProduksiCreateInput {
   details: JurnalProduksiDetailInput[];
 }
 
+export type JurnalProduksiUpdateInput = JurnalProduksiCreateInput;
+
 export interface JurnalProduksiListOptions {
   status?: StatusJurnalProduksi;
   tanggal_mulai?: string;

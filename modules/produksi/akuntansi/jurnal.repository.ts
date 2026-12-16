@@ -199,19 +199,71 @@ export async function deleteJurnalProduksi(jurnalId: number): Promise<void> {
   throwIfError(error);
 }
 
-export async function postJurnalProduksiAtomic(
+export async function updateJurnalProduksiDraft(
+  jurnalId: number,
+  input: {
+    tanggal_jurnal: string;
+    deskripsi: string;
+    jenis_sumber: JenisSumberJurnalProduksi;
+    sumber_id: number;
+  },
+): Promise<JurnalProduksiRecord | null> {
+  const { data, error } = await supabaseAdmin
+    .from(JURNAL_TABLE)
+    .update(input)
+    .eq("jurnal_id", jurnalId)
+    .in("jenis_sumber", JENIS_SUMBER_PRODUKSI)
+    .eq("status", "Draft")
+    .select(JURNAL_COLUMNS)
+    .maybeSingle();
+
+  throwIfError(error);
+
+  return data as unknown as JurnalProduksiRecord | null;
+}
+
+export async function replaceJurnalProduksiDetails(
+  jurnalId: number,
+  rows: JurnalProduksiDetailInsert[],
+): Promise<JurnalProduksiDetailRecord[]> {
+  const { error: deleteError } = await supabaseAdmin
+    .from(JURNAL_DETAIL_TABLE)
+    .delete()
+    .eq("jurnal_id", jurnalId);
+
+  throwIfError(deleteError);
+
+  if (rows.length === 0) {
+    return [];
+  }
+
+  const { data, error: insertError } = await supabaseAdmin
+    .from(JURNAL_DETAIL_TABLE)
+    .insert(rows)
+    .select(JURNAL_DETAIL_COLUMNS);
+
+  throwIfError(insertError);
+
+  return (data ?? []) as unknown as JurnalProduksiDetailRecord[];
+}
+
+export async function markJurnalProduksiPosted(
   jurnalId: number,
   actorId: number,
   postingDate: string,
 ): Promise<JurnalProduksiRecord | null> {
-  const { data, error } = await supabaseAdmin.rpc(
-    "post_jurnal_produksi_atomic",
-    {
-      p_jurnal_id: jurnalId,
-      p_actor_id: actorId,
-      p_tanggal_posting: postingDate,
-    },
-  );
+  const { data, error } = await supabaseAdmin
+    .from(JURNAL_TABLE)
+    .update({
+      status: "Diposting",
+      diposting_oleh: actorId,
+      tanggal_posting: postingDate,
+    })
+    .eq("jurnal_id", jurnalId)
+    .in("jenis_sumber", JENIS_SUMBER_PRODUKSI)
+    .eq("status", "Draft")
+    .select(JURNAL_COLUMNS)
+    .maybeSingle();
 
   throwIfError(error);
 

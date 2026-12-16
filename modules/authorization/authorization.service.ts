@@ -56,6 +56,25 @@ export async function authorizeDuty(
     };
   }
 
+  // Jurnal Produksi dapat dibaca oleh seluruh anggota aktif siklus produksi,
+  // sedangkan jurnal hanya dapat ditulis oleh role yang diizinkan dan memiliki
+  // assignment produksi aktif.
+  if (
+    siklus === "produksi" &&
+    (kode_duty === "journals:read" || kode_duty === "journals:write")
+  ) {
+    return {
+      allowed: true,
+      message: "AUTHORIZED",
+      context: {
+        id_user: user.id_user,
+        id_role: user.id_role,
+        siklus,
+        id_assignment: assignment.id_assignment,
+      },
+    };
+  }
+
   // 5. Periksa apakah duty benar-benar diberikan kepada user
   const assignedDuty = await repository.hasAssignmentDuty(
     assignment.id_assignment,

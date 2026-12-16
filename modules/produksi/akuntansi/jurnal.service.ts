@@ -1,4 +1,3 @@
-
 import { z } from "zod";
 
 import {
@@ -9,10 +8,14 @@ import {
   findAllJurnalProduksi,
   findJurnalProduksiById,
   findJurnalProduksiDetails,
+  markJurnalProduksiPosted,
+  replaceJurnalProduksiDetails,
+  updateJurnalProduksiDraft,
 } from "./jurnal.repository";
 
 import type {
   JurnalProduksiCreateInput,
+  JurnalProduksiUpdateInput,
   JurnalProduksiDetailInsert,
   JurnalProduksiListOptions,
   NumericValue,
@@ -22,6 +25,20 @@ export class JurnalProduksiValidationError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "JurnalProduksiValidationError";
+  }
+}
+
+export class JurnalProduksiNotFoundError extends Error {
+  constructor() {
+    super("Jurnal produksi tidak ditemukan.");
+    this.name = "JurnalProduksiNotFoundError";
+  }
+}
+
+export class JurnalProduksiConflictError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "JurnalProduksiConflictError";
   }
 }
 
@@ -47,7 +64,13 @@ function isValidCalendarDate(value: string): boolean {
     31,
   ];
 
-  return year > 0 && month >= 1 && month <= 12 && day >= 1 && day <= daysInMonth[month - 1];
+  return (
+    year > 0 &&
+    month >= 1 &&
+    month <= 12 &&
+    day >= 1 &&
+    day <= daysInMonth[month - 1]
+  );
 }
 
 export const createJurnalProduksiSchema = z.object({
@@ -64,21 +87,45 @@ export const createJurnalProduksiSchema = z.object({
     "PRODUKSI_KERUGIAN_ABNORMAL",
   ]),
   sumber_id: z.number().int().positive(),
-  details: z.array(
-    z.object({
-      akun_id: z.number().int().positive(),
-      debit: z.union([z.number(), z.string()]),
-      kredit: z.union([z.number(), z.string()]),
-    }),
-  ).min(2),
+  details: z
+    .array(
+      z.object({
+        akun_id: z.number().int().positive(),
+        debit: z.union([z.number(), z.string()]),
+        kredit: z.union([z.number(), z.string()]),
+      }),
+    )
+    .min(2),
 });
 
 function requireActorId(actorId: number): number {
-  if (!Number.isInteger(actorId) || actorId <= 0) {
-    throw new Error("ID pengguna tidak valid.");
+  if (!Number.isSafeInteger(actorId) || actorId <= 0) {
+    throw new JurnalProduksiValidationError("ID pengguna tidak valid.");
   }
 
   return actorId;
+}
+
+function requireJurnalId(jurnalId: number): number {
+  if (!Number.isSafeInteger(jurnalId) || jurnalId <= 0) {
+    throw new JurnalProduksiValidationError("ID jurnal tidak valid.");
+  }
+
+  return jurnalId;
+}
+
+function getTodayJakarta(): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Jakarta",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+  const values = Object.fromEntries(
+    parts.map((part) => [part.type, part.value]),
+  );
+
+  return `${values.year}-${values.month}-${values.day}`;
 }
 
 function toCents(value: NumericValue): number {
@@ -122,26 +169,107 @@ function fromCents(value: number): string {
   return (value / 100).toFixed(2);
 }
 
-export async function listJurnalProduksi(
-  options: JurnalProduksiListOptions,
-) {
+export async function listJurnalProduksi(options: JurnalProduksiListOptions) {
   return findAllJurnalProduksi(options);
 }
 
 export async function getJurnalProduksiById(id: number) {
-  if (!Number.isInteger(id) || id <= 0) {
-    throw new Error("ID jurnal tidak valid.");
+  const jurnalId = requireJurnalId(id);
+
+  const jurnal = await findJurnalProduksiById(jurnalId);
+
+  if (!jurnal) {
+    throw new JurnalProduksiNotFoundError();
   }
 
+  const details = await findJurnalProduksiDetails(jurnalId);
+
+  return { ...jurnal, details };
+}
+
+export async function postJurnalProduksi(jurnalId: number, actorId: number) {
+  const id = requireJurnalId(jurnalId);
+  const actor = requireActorId(actorId);
   const jurnal = await findJurnalProduksiById(id);
 
   if (!jurnal) {
-    throw new Error("Jurnal produksi tidak ditemukan.");
+    throw new JurnalProduksiNotFoundError();
+  }
+
+  if (jurnal.status !== "Draft") {
+    throw new JurnalProduksiConflictError(
+      "Hanya jurnal produksi berstatus Draft yang dapat diposting.",
+    );
   }
 
   const details = await findJurnalProduksiDetails(id);
 
-  return { ...jurnal, details };
+  if (details.length < 2) {
+    throw new JurnalProduksiValidationError(
+      "Jurnal harus memiliki minimal dua detail untuk diposting.",
+    );
+  }
+
+  const accountIds = [...new Set(details.map((detail) => detail.akun_id))];
+  const accounts = await findAkunProduksiByIds(accountIds);
+
+  if (accounts.length !== accountIds.length) {
+    throw new JurnalProduksiValidationError(
+      "Terdapat akun jurnal yang tidak ditemukan.",
+    );
+  }
+
+  let totalDebit = 0;
+  let totalKredit = 0;
+
+  for (const detail of details) {
+    if (detail.debit === null || detail.kredit === null) {
+      throw new JurnalProduksiValidationError(
+        "Setiap detail harus memiliki nilai debit dan kredit.",
+      );
+    }
+
+    const debit = toCents(detail.debit);
+    const kredit = toCents(detail.kredit);
+
+    if ((debit > 0 && kredit > 0) || (debit === 0 && kredit === 0)) {
+      throw new JurnalProduksiValidationError(
+        "Setiap detail harus memiliki debit atau kredit, bukan keduanya.",
+      );
+    }
+
+    totalDebit += debit;
+    totalKredit += kredit;
+
+    if (
+      !Number.isSafeInteger(totalDebit) ||
+      !Number.isSafeInteger(totalKredit)
+    ) {
+      throw new JurnalProduksiValidationError(
+        "Total nominal jurnal terlalu besar.",
+      );
+    }
+  }
+
+  if (totalDebit !== totalKredit) {
+    throw new JurnalProduksiValidationError(
+      "Total debit dan kredit jurnal tidak seimbang.",
+    );
+  }
+
+  const postedJurnal = await markJurnalProduksiPosted(
+    id,
+    actor,
+    getTodayJakarta(),
+  );
+
+  if (!postedJurnal) {
+    throw new JurnalProduksiConflictError(
+      "Jurnal berubah atau tidak lagi berstatus Draft sehingga tidak dapat diposting.",
+    );
+  }
+
+  return { ...postedJurnal, details };
 }
 
 export async function createDraftJurnalProduksi(
@@ -234,4 +362,129 @@ export async function createDraftJurnalProduksi(
   }
 
   return getJurnalProduksiById(jurnal.jurnal_id);
+}
+
+export async function updateDraftJurnalProduksi(
+  jurnalId: number,
+  input: JurnalProduksiUpdateInput,
+) {
+  const id = requireJurnalId(jurnalId);
+  const parsed = createJurnalProduksiSchema.safeParse(input);
+
+  if (!parsed.success) {
+    throw parsed.error;
+  }
+
+  const jurnal = await findJurnalProduksiById(id);
+
+  if (!jurnal) {
+    throw new JurnalProduksiNotFoundError();
+  }
+
+  if (jurnal.status !== "Draft") {
+    throw new JurnalProduksiConflictError(
+      "Hanya jurnal produksi berstatus Draft yang dapat diubah.",
+    );
+  }
+
+  const oldDetails = await findJurnalProduksiDetails(id);
+  const detailInputs = parsed.data.details;
+  const accountIds = [...new Set(detailInputs.map((item) => item.akun_id))];
+  const accounts = await findAkunProduksiByIds(accountIds);
+
+  if (accounts.length !== accountIds.length) {
+    throw new JurnalProduksiValidationError(
+      "Terdapat akun jurnal yang tidak ditemukan.",
+    );
+  }
+
+  let totalDebit = 0;
+  let totalKredit = 0;
+
+  const details: Omit<JurnalProduksiDetailInsert, "jurnal_id">[] =
+    detailInputs.map((item) => {
+      const debit = toCents(item.debit);
+      const kredit = toCents(item.kredit);
+
+      if ((debit > 0 && kredit > 0) || (debit === 0 && kredit === 0)) {
+        throw new JurnalProduksiValidationError(
+          "Setiap detail harus memiliki debit atau kredit, bukan keduanya.",
+        );
+      }
+
+      totalDebit += debit;
+      totalKredit += kredit;
+
+      if (
+        !Number.isSafeInteger(totalDebit) ||
+        !Number.isSafeInteger(totalKredit)
+      ) {
+        throw new JurnalProduksiValidationError(
+          "Total nominal jurnal terlalu besar.",
+        );
+      }
+
+      return {
+        akun_id: item.akun_id,
+        debit: fromCents(debit),
+        kredit: fromCents(kredit),
+      };
+    });
+
+  if (totalDebit !== totalKredit) {
+    throw new JurnalProduksiValidationError(
+      "Total debit dan kredit jurnal tidak seimbang.",
+    );
+  }
+
+  const updated = await updateJurnalProduksiDraft(id, {
+    tanggal_jurnal: parsed.data.tanggal_jurnal,
+    deskripsi: parsed.data.deskripsi,
+    jenis_sumber: parsed.data.jenis_sumber,
+    sumber_id: parsed.data.sumber_id,
+  });
+
+  if (!updated) {
+    throw new JurnalProduksiConflictError(
+      "Jurnal berubah atau tidak lagi berstatus Draft sehingga tidak dapat diubah.",
+    );
+  }
+
+  try {
+    await replaceJurnalProduksiDetails(
+      id,
+      details.map((detail) => ({
+        ...detail,
+        jurnal_id: id,
+      })),
+    );
+  } catch (error) {
+    await updateJurnalProduksiDraft(id, {
+      tanggal_jurnal: jurnal.tanggal_jurnal ?? parsed.data.tanggal_jurnal,
+      deskripsi: jurnal.deskripsi ?? parsed.data.deskripsi,
+      jenis_sumber:
+        jurnal.jenis_sumber === "PRODUKSI_PEMAKAIAN_BAHAN" ||
+        jurnal.jenis_sumber === "PRODUKSI_TKL" ||
+        jurnal.jenis_sumber === "PRODUKSI_BOP" ||
+        jurnal.jenis_sumber === "PRODUKSI_PENYELESAIAN" ||
+        jurnal.jenis_sumber === "PRODUKSI_KERUGIAN_ABNORMAL"
+          ? jurnal.jenis_sumber
+          : parsed.data.jenis_sumber,
+      sumber_id: jurnal.sumber_id ?? parsed.data.sumber_id,
+    });
+
+    await replaceJurnalProduksiDetails(
+      id,
+      oldDetails.map((detail) => ({
+        jurnal_id: id,
+        akun_id: detail.akun_id,
+        debit: detail.debit === null ? "0.00" : String(detail.debit),
+        kredit: detail.kredit === null ? "0.00" : String(detail.kredit),
+      })),
+    );
+
+    throw error;
+  }
+
+  return getJurnalProduksiById(id);
 }
