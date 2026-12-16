@@ -320,6 +320,7 @@ export async function createJurnal(
     .from(JURNAL_TABLE)
     .insert({
       ...input,
+      siklus: "pengeluaran",
       no_jurnal: generateJournalNumber(),
     })
     .select(JURNAL_COLUMNS)

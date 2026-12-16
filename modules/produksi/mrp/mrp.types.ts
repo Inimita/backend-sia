@@ -12,4 +12,5 @@ export interface MrpItem {
   total_kebutuhan: number;
   kekurangan: number;
   status: MrpStatus;
+  order_terkait: string[];
 }

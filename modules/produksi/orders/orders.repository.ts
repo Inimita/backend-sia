@@ -6,20 +6,30 @@ const TABLE = "production_order";
 export async function findAll() {
   const { data, error } = await supabaseAdmin
     .from(TABLE)
-    .select(
-      `
-      *,
-      rencana_produksi(
-        id_rencana,
-        periode,
-        bom(
-          id_bom,
-          versi,
-          products(product_id, product_name)
+    .select(`
+  *,
+  rencana_produksi(
+    id_rencana,
+    periode,
+    satuan,
+    bom(
+      id_bom,
+      versi,
+      products(product_id, product_name),
+      detail_bom(
+        id_detail_bom,
+        jumlah_kebutuhan,
+        satuan,
+        bahan(
+          bahan_id,
+          nama_bahan,
+          satuan,
+          stok_saat_ini
         )
       )
-    `
     )
+  )
+`)
     .order("tanggal_order", { ascending: false });
 
   if (error) throw error;
@@ -35,6 +45,7 @@ export async function findById(id: string) {
       rencana_produksi(
         id_rencana,
         periode,
+        satuan,
         bom(
           id_bom,
           versi,
@@ -50,6 +61,17 @@ export async function findById(id: string) {
     `
     )
     .eq("id_order", id)
+    .maybeSingle();
+
+  if (error) throw error;
+  return data;
+}
+
+export async function findRencanaById(id: number) {
+  const { data, error } = await supabaseAdmin
+    .from("rencana_produksi")
+    .select("id_rencana, periode")
+    .eq("id_rencana", id)
     .maybeSingle();
 
   if (error) throw error;

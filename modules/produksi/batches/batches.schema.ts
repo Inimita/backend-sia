@@ -31,3 +31,12 @@ export const storageConfirmSchema = z.object({
 export const hppReviewSchema = z.object({
   controller_note: z.string().min(1),
 });
+
+export const hppCostsSchema = z.object({
+  material_cost: z.number().nonnegative(),
+  labor_cost: z.number().nonnegative(),
+  overhead_cost: z.number().nonnegative(),
+}).refine(
+  (value) => value.material_cost + value.labor_cost + value.overhead_cost > 0,
+  { message: "Total komponen biaya harus lebih dari nol" },
+);

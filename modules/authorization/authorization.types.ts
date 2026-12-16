@@ -3,7 +3,8 @@ export type Cycle =
   | "pendapatan"
   | "pengeluaran"
   | "produksi"
-  | "penggajian";
+  | "penggajian"
+  | "perpajakan";
 
 export interface AuthorizationUser {
   id_user: number;

@@ -1,11 +1,16 @@
 
 import * as repository from "./batches.repository";
 import {
+  assertProductionJournalMappingConfigured,
+  createAutomaticDraftJurnalProduksi,
+} from "../akuntansi/jurnal.service";
+import {
   createBatchSchema,
   recordHasilSchema,
   qcActionSchema,
   storageConfirmSchema,
   hppReviewSchema,
+  hppCostsSchema,
 } from "./batches.schema";
 
 export async function getAllBatches() {
@@ -65,12 +70,27 @@ export async function recordHasil(id: number, input: unknown) {
   return updated;
 }
 
-export async function processQc(id: number, input: unknown) {
+export async function processQc(
+  id: number,
+  input: unknown,
+  actorId: number,
+) {
   const validated = qcActionSchema.parse(input);
   const existing = await repository.findById(id);
 
   if (!existing) {
     throw new Error("Batch tidak ditemukan");
+  }
+
+  if (
+    validated.action === "rilis" &&
+    existing.status_mutu === "Dirilis QC"
+  ) {
+    const journal = await createBatchCompletionJournal(existing, actorId);
+    return {
+      ...(await repository.findById(id)),
+      jurnal_otomatis: journal,
+    };
   }
 
   if (existing.status_mutu !== "Menunggu QC") {
@@ -92,13 +112,28 @@ export async function processQc(id: number, input: unknown) {
 
   // LANGKAH 2A: Rilis batch oleh QC.
   if (validated.action === "rilis") {
+    const hpp = firstRelation(existing.perhitungan_hpp);
+    const totalCost = Number(hpp?.total_biaya_produksi);
+    if (!Number.isFinite(totalCost) || totalCost <= 0) {
+      throw new Error(
+        "HPP batch harus disahkan sebelum jurnal penyelesaian dapat dibuat.",
+      );
+    }
+    await assertProductionJournalMappingConfigured(
+      "PRODUKSI_PENYELESAIAN",
+    );
+
     await repository.update(id, {
       status_mutu: "Dirilis QC",
     });
 
     await repository.updateQcStatus(id, "Dirilis QC");
 
-    return repository.findById(id);
+    const journal = await createBatchCompletionJournal(existing, actorId);
+    return {
+      ...(await repository.findById(id)),
+      jurnal_otomatis: journal,
+    };
   }
 
   // LANGKAH 2B: Tahan batch oleh QC.
@@ -146,7 +181,29 @@ export async function confirmStorage(id: number, input: unknown) {
   return repository.findById(id);
 }
 
-export async function reviewHpp(id: number, input: unknown) {
+export async function saveHppCosts(id: number, input: unknown) {
+  const validated = hppCostsSchema.parse(input);
+  const existing = await repository.findById(id);
+  if (!existing) throw new Error("Batch tidak ditemukan");
+  if (!existing.actual_quantity || existing.actual_quantity <= 0) {
+    throw new Error("Hasil produksi batch harus dicatat sebelum biaya HPP diinput");
+  }
+
+  await repository.upsertBiaya({
+    id_batch: id,
+    biaya_bahan_baku: validated.material_cost,
+    biaya_tkl: validated.labor_cost,
+    biaya_bop: validated.overhead_cost,
+  });
+
+  return repository.findById(id);
+}
+
+export async function reviewHpp(
+  id: number,
+  input: unknown,
+  actorId: number,
+) {
   const validated = hppReviewSchema.parse(input);
   const existing = await repository.findById(id);
 
@@ -171,6 +228,10 @@ export async function reviewHpp(id: number, input: unknown) {
     (biayaRecord.biaya_tkl ?? 0) +
     (biayaRecord.biaya_bop ?? 0);
 
+  if (total <= 0) {
+    throw new Error("Total biaya produksi harus lebih dari nol");
+  }
+
   const qty = existing.actual_quantity;
 
   if (!qty || qty <= 0) {
@@ -181,11 +242,50 @@ export async function reviewHpp(id: number, input: unknown) {
 
   const hppPerUnit = Math.round(total / qty);
 
+  const costJournalSources = [
+    {
+      source: "PRODUKSI_PEMAKAIAN_BAHAN" as const,
+      amount: biayaRecord.biaya_bahan_baku ?? 0,
+      description: `Pemakaian bahan baku batch ${existing.kode_batch}`,
+    },
+    {
+      source: "PRODUKSI_TKL" as const,
+      amount: biayaRecord.biaya_tkl ?? 0,
+      description: `Biaya tenaga kerja langsung batch ${existing.kode_batch}`,
+    },
+    {
+      source: "PRODUKSI_BOP" as const,
+      amount: biayaRecord.biaya_bop ?? 0,
+      description: `Biaya overhead produksi batch ${existing.kode_batch}`,
+    },
+  ].map((journal) => ({ ...journal, amount: Number(journal.amount) }));
+
+  for (const journal of costJournalSources) {
+    if (journal.amount > 0) {
+      await assertProductionJournalMappingConfigured(journal.source);
+    }
+  }
+
   const hpp = await repository.upsertHpp({
     id_batch: id,
     total_biaya_produksi: total,
     hpp_per_unit: hppPerUnit,
   });
+
+  const journals = [];
+  for (const journal of costJournalSources) {
+    if (journal.amount === 0) continue;
+    journals.push(
+      await createAutomaticDraftJurnalProduksi({
+        tanggal_jurnal: new Date().toISOString().slice(0, 10),
+        deskripsi: journal.description,
+        jenis_sumber: journal.source,
+        sumber_id: id,
+        nominal: journal.amount,
+        actor_id: actorId,
+      }),
+    );
+  }
 
   const otorisasi = await repository.createOtorisasi({
     id_hpp: hpp.id_hpp,
@@ -200,6 +300,36 @@ export async function reviewHpp(id: number, input: unknown) {
     actual_quantity: qty,
     hpp_per_unit: hppPerUnit,
     total_biaya_produksi: total,
+    jurnal_otomatis: journals,
     otorisasi_akuntansi: [otorisasi],
   };
+}
+
+function firstRelation(value: unknown): Record<string, unknown> | null {
+  const record = Array.isArray(value) ? value[0] : value;
+  return record && typeof record === "object"
+    ? (record as Record<string, unknown>)
+    : null;
+}
+
+async function createBatchCompletionJournal(
+  batch: Record<string, unknown>,
+  actorId: number,
+) {
+  const hpp = firstRelation(batch.perhitungan_hpp);
+  const totalCost = Number(hpp?.total_biaya_produksi);
+  if (!Number.isFinite(totalCost) || totalCost <= 0) {
+    throw new Error(
+      "HPP batch harus disahkan sebelum jurnal penyelesaian dapat dibuat.",
+    );
+  }
+
+  return createAutomaticDraftJurnalProduksi({
+    tanggal_jurnal: new Date().toISOString().slice(0, 10),
+    deskripsi: `Penyelesaian produk jadi batch ${String(batch.kode_batch ?? "")}`,
+    jenis_sumber: "PRODUKSI_PENYELESAIAN",
+    sumber_id: Number(batch.id_batch),
+    nominal: totalCost,
+    actor_id: actorId,
+  });
 }

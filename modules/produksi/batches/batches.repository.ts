@@ -16,6 +16,7 @@ export async function findAll() {
         target_quantity,
         actual_quantity,
         rencana_produksi(
+          satuan,
           bom(products(product_name))
         )
       ),
@@ -62,6 +63,7 @@ export async function findById(id: number) {
         target_quantity,
         actual_quantity,
         rencana_produksi(
+          satuan,
           bom(products(product_name))
         )
       ),
