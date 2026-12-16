@@ -1,0 +1,17 @@
+
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "incremental": false,
+    "noEmit": true
+  },
+  "include": [
+    "modules/siklus-pengeluaran/akuntansi/**/*.ts",
+    "lib/supabase/admin.ts"
+  ],
+  "exclude": [
+    "node_modules",
+    ".next"
+  ]
+}

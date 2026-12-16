@@ -13,11 +13,14 @@ export type NumericValue = number | string;
 export interface ReceiveItemInput {
   bahan_id: number;
   jumlah_diterima: NumericValue;
+  nomor_batch?: string | null;
+  lokasi_penyimpanan?: string | null;
 }
 
 export interface CreatePenerimaanInput {
   po_id: number;
   tanggal_penerimaan?: string | null;
+  nomor_surat_jalan?: string | null;
   catatan_selisih?: string | null;
   details: ReceiveItemInput[];
 }
@@ -45,6 +48,7 @@ export interface PenerimaanRecord {
   no_penerimaan: string | null;
   po_id: number;
   tanggal_penerimaan: string | null;
+  nomor_surat_jalan: string | null;
   diterima_oleh: number;
   status_qc: string | null;
   qc_oleh: number | null;
@@ -60,6 +64,8 @@ export interface DetailPenerimaanRecord {
   jumlah_diterima: NumericValue | null;
   jumlah_lolos: NumericValue | null;
   jumlah_ditolak: NumericValue | null;
+  nomor_batch: string | null;
+  lokasi_penyimpanan: string | null;
 }
 
 export interface PoPenerimaanRecord {
@@ -91,12 +97,27 @@ export interface DetailPenerimaanInsert {
   jumlah_ditolak: null;
 }
 
+export interface DetailPenerimaanWithBahan
+  extends DetailPenerimaanRecord {
+  bahan: {
+    bahan_id: number;
+    nama_bahan: string;
+    stok_saat_ini: NumericValue | null;
+  } | null;
+}
+
+export interface QcUserRecord {
+  id_user: number;
+  nama_lengkap: string | null;
+}
+
 export interface PenerimaanWithDetails extends PenerimaanRecord {
-  details: DetailPenerimaanRecord[];
+  qc_user: QcUserRecord | null;
+  details: DetailPenerimaanWithBahan[];
 }
 
 export interface PenerimaanListResult {
-  items: PenerimaanRecord[];
+  items: PenerimaanWithDetails[];
   total: number;
   nextCursor: number | null;
 }
