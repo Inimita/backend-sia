@@ -28,6 +28,7 @@ export function OPTIONS(request) {
 export const GET = withRevenueAuth(
   {
     duty: REVENUE_DUTIES.CYCLE_READ,
+    financeReadOnly: true,
   },
   async (request) => {
     const { searchParams } = new URL(request.url);

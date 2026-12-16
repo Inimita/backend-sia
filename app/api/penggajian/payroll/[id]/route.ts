@@ -1,13 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ZodError } from "zod";
-import { requireAuthorization } from "@/lib/auth/authorize";
+import {
+  requireAuthorization,
+  requirePayrollSensitiveRead,
+} from "@/lib/auth/authorize";
 import * as payrollService from "@/modules/penggajian/payroll/payroll.service";
 
 export async function GET(
   _req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
-  const auth = await requireAuthorization("penggajian", "cycle:read");
+  const auth = await requirePayrollSensitiveRead();
   if (!auth.authorized) {
     return auth.response;
   }
@@ -21,9 +24,14 @@ export async function GET(
 
     const data = await payrollService.getPenggajianById(payrollId);
     return NextResponse.json({ data }, { status: 200 });
-  } catch (err: any) {
+  } catch (err: unknown) {
     return NextResponse.json(
-      { error: err.message || "Data penggajian tidak ditemukan" },
+      {
+        error:
+          err instanceof Error
+            ? err.message
+            : "Data penggajian tidak ditemukan",
+      },
       { status: 404 }
     );
   }
@@ -48,7 +56,7 @@ export async function PATCH(
     const body = await req.json();
     const data = await payrollService.updatePenggajian(payrollId, body);
     return NextResponse.json({ data }, { status: 200 });
-  } catch (err: any) {
+  } catch (err: unknown) {
     if (err instanceof ZodError) {
       return NextResponse.json(
         { error: "Validasi gagal", details: err.flatten() },
@@ -56,7 +64,12 @@ export async function PATCH(
       );
     }
     return NextResponse.json(
-      { error: err.message || "Gagal memperbarui penggajian" },
+      {
+        error:
+          err instanceof Error
+            ? err.message
+            : "Gagal memperbarui penggajian",
+      },
       { status: 400 }
     );
   }
@@ -80,9 +93,14 @@ export async function DELETE(
 
     const data = await payrollService.deletePenggajian(payrollId);
     return NextResponse.json({ data }, { status: 200 });
-  } catch (err: any) {
+  } catch (err: unknown) {
     return NextResponse.json(
-      { error: err.message || "Gagal menghapus penggajian" },
+      {
+        error:
+          err instanceof Error
+            ? err.message
+            : "Gagal menghapus penggajian",
+      },
       { status: 400 }
     );
   }

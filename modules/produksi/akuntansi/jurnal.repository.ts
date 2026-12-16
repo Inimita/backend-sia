@@ -14,7 +14,6 @@ import type {
 const JURNAL_TABLE = "jurnal";
 const JURNAL_DETAIL_TABLE = "jurnal_detail";
 const AKUN_TABLE = "akun";
-const BUKU_BESAR_TABLE = "buku_besar";
 
 const JENIS_SUMBER_PRODUKSI: JenisSumberJurnalProduksi[] = [
   "PRODUKSI_PEMAKAIAN_BAHAN",
@@ -162,6 +161,7 @@ export async function createJurnalProduksi(input: {
     .from(JURNAL_TABLE)
     .insert({
       ...input,
+      siklus: "produksi",
       no_jurnal: generateJournalNumber(),
       status: "Draft",
       diposting_oleh: null,
@@ -250,24 +250,16 @@ export async function replaceJurnalProduksiDetails(
 export async function markJurnalProduksiPosted(
   jurnalId: number,
   actorId: number,
-  postingDate: string,
 ): Promise<JurnalProduksiRecord | null> {
-  const { data, error } = await supabaseAdmin
-    .from(JURNAL_TABLE)
-    .update({
-      status: "Diposting",
-      diposting_oleh: actorId,
-      tanggal_posting: postingDate,
-    })
-    .eq("jurnal_id", jurnalId)
-    .in("jenis_sumber", JENIS_SUMBER_PRODUKSI)
-    .eq("status", "Draft")
-    .select(JURNAL_COLUMNS)
-    .maybeSingle();
+  const { error } = await supabaseAdmin.rpc("post_jurnal_atomic", {
+    p_jurnal_id: jurnalId,
+    p_siklus: "produksi",
+    p_actor_id: actorId,
+  });
 
   throwIfError(error);
 
-  return data as unknown as JurnalProduksiRecord | null;
+  return findJurnalProduksiById(jurnalId);
 }
 
 export type { JurnalProduksiBukuBesarInsert };

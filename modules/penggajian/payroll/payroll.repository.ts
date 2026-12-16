@@ -74,6 +74,28 @@ export async function findAll(filters?: {
   return data;
 }
 
+export async function findPayrollSummaryRows() {
+  const { data, error } = await supabaseAdmin
+    .from(TABLE)
+    .select(
+      "bulan_periode,tahun_periode,gaji_pokok,upah_lembur,total_tunjangan,total_potongan,gaji_bersih",
+    );
+
+  if (error) throw error;
+  return data ?? [];
+}
+
+export async function findPayrollJournalSummaryRows() {
+  const { data, error } = await supabaseAdmin
+    .from("jurnal_penggajian")
+    .select(
+      "debit,kredit,status_posting,penggajian(bulan_periode,tahun_periode)",
+    );
+
+  if (error) throw error;
+  return data ?? [];
+}
+
 export async function findById(id: number) {
   const { data, error } = await supabaseAdmin
     .from(TABLE)

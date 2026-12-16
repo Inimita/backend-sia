@@ -410,9 +410,12 @@ export function assertDuty(actor, duty, customMessage) {
  * active === true AND role eligible AND cycle === 'pendapatan' AND exact duty match.
  * `SYSTEM_ADMIN` dan `HR_PAYROLL_STAFF` selalu ditolak dengan `403 SYSTEM_ADMIN_FORBIDDEN`.
  * @param {any} actor
- * @param {{ duty?: string, anyOfDuties?: string[] }} [requirements]
+ * @param {{ duty?: string, anyOfDuties?: string[], financeReadOnly?: boolean }} [requirements]
  */
-export function assertAuthorized(actor, { duty, anyOfDuties } = {}) {
+export function assertAuthorized(
+  actor,
+  { duty, anyOfDuties, financeReadOnly = false } = {},
+) {
   if (!actor) {
     throw unauthenticatedError();
   }
@@ -433,6 +436,14 @@ export function assertAuthorized(actor, { duty, anyOfDuties } = {}) {
       `Role ${actor.role} tidak memiliki wewenang operasional maupun approval bisnis pada siklus "${REVENUE_CYCLE_ID}".`,
       "SYSTEM_ADMIN_FORBIDDEN",
     );
+  }
+
+  if (
+    financeReadOnly &&
+    actor.role === ROLES.FINANCE_STAFF &&
+    duty === REVENUE_DUTIES.CYCLE_READ
+  ) {
+    return;
   }
 
   if (!Array.isArray(actor.cycles) || !actor.cycles.includes(REVENUE_CYCLE_ID)) {
@@ -494,6 +505,7 @@ export function withRevenueAuth(options, handler) {
       assertAuthorized(actor, {
         duty: options?.duty,
         anyOfDuties: options?.anyOfDuties,
+        financeReadOnly: options?.financeReadOnly,
       });
 
       const resolvedParams = routeContext?.params ? await routeContext.params : {};

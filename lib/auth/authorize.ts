@@ -73,6 +73,30 @@ export async function requireAuthorization(
   };
 }
 
+export async function requireNonFinanceMutationAuthorization(
+  siklus: Cycle,
+  kodeDuty: string
+): Promise<AuthorizationGuardResult> {
+  const authorization = await requireAuthorization(siklus, kodeDuty);
+  if (!authorization.authorized) return authorization;
+
+  const { data: role, error: roleError } = await supabaseAdmin
+    .from("roles")
+    .select("kode_role")
+    .eq("id_role", authorization.context.id_role)
+    .maybeSingle();
+
+  if (roleError) throw roleError;
+  if (!role) {
+    return forbidden("Role pengguna tidak dapat diverifikasi.");
+  }
+  if (role.kode_role === FINANCE_STAFF_ROLE) {
+    return forbidden("Finance Staff hanya memiliki akses baca laporan dan jurnal.");
+  }
+
+  return authorization;
+}
+
 // Memeriksa apakah pengguna merupakan System Admin
 export async function requireSystemAdmin() {
   // 1. Periksa sesi Supabase Auth
@@ -302,6 +326,64 @@ type FinanceGuardResult =
       response: NextResponse;
     };
 
+type FinanceCycleReadResult =
+  | {
+      authorized: true;
+      authUserId: string;
+      id_user: number;
+      id_role: number;
+      context?: AuthorizationContext;
+    }
+  | {
+      authorized: false;
+      response: NextResponse;
+    };
+
+const FINANCE_CROSS_CYCLE_READ_DUTIES = new Set([
+  "cycle:read",
+  "journals:read",
+  "payroll:totals",
+]);
+
+/**
+ * Allows FINANCE_STAFF to read reporting data across cycles without granting
+ * operational write duties or individual payroll access.
+ */
+export async function requireFinanceCycleRead(
+  siklus: Cycle,
+  kodeDuty: string
+): Promise<FinanceCycleReadResult> {
+  const authorization = await requireAuthorization(siklus, kodeDuty);
+  if (authorization.authorized) {
+    return {
+      authorized: true,
+      authUserId: authorization.authUserId,
+      id_user: authorization.context.id_user,
+      id_role: authorization.context.id_role,
+      context: authorization.context,
+    };
+  }
+
+  if (
+    authorization.response.status === 401 ||
+    !FINANCE_CROSS_CYCLE_READ_DUTIES.has(kodeDuty)
+  ) {
+    return authorization;
+  }
+
+  const finance = await resolveActiveUserWithRole();
+  if (!finance.authorized || finance.kode_role !== FINANCE_STAFF_ROLE) {
+    return authorization;
+  }
+
+  return {
+    authorized: true,
+    authUserId: finance.authUserId,
+    id_user: finance.id_user,
+    id_role: finance.id_role,
+  };
+}
+
 function forbidden(message: string) {
   return {
     authorized: false as const,
@@ -364,6 +446,23 @@ export async function requireTaxApproveAndPay(): Promise<AuthorizationGuardResul
   if (!pay.authorized) return pay;
 
   return pay;
+}
+
+// Finance Staff hanya boleh membaca payroll per individu bila diberi salary:read.
+// Role lain mempertahankan akses cycle:read yang sudah berlaku.
+export async function requirePayrollSensitiveRead(): Promise<AuthorizationGuardResult> {
+  const user = await resolveActiveUserWithRole();
+  if (!user.authorized) {
+    return {
+      authorized: false,
+      response: user.response,
+    };
+  }
+
+  return requireAuthorization(
+    "penggajian",
+    user.kode_role === FINANCE_STAFF_ROLE ? "salary:read" : "cycle:read",
+  );
 }
 
 // Membuat / memposting jurnal siklus: Finance Staff yang di-assign ke siklus tersebut.

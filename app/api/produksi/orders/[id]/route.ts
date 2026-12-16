@@ -1,9 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
+import {
+  requireAuthorization,
+  requireFinanceCycleRead,
+} from "@/lib/auth/authorize";
 import * as service from "@/modules/produksi/orders/orders.service";
 
 type Params = { params: Promise<{ id: string }> };
 
 export async function GET(_req: NextRequest, { params }: Params) {
+  const auth = await requireFinanceCycleRead("produksi", "cycle:read");
+  if (!auth.authorized) return auth.response;
+
   try {
     const { id } = await params;
     const data = await service.getOrderById(id);
@@ -17,6 +24,9 @@ export async function GET(_req: NextRequest, { params }: Params) {
 }
 
 export async function PATCH(request: NextRequest, { params }: Params) {
+  const auth = await requireAuthorization("produksi", "production_orders:write");
+  if (!auth.authorized) return auth.response;
+
   try {
     const { id } = await params;
     const body = await request.json();
@@ -34,6 +44,9 @@ export async function PATCH(request: NextRequest, { params }: Params) {
 }
 
 export async function DELETE(_req: NextRequest, { params }: Params) {
+  const auth = await requireAuthorization("produksi", "production_orders:write");
+  if (!auth.authorized) return auth.response;
+
   try {
     const { id } = await params;
     await service.deleteOrder(id);

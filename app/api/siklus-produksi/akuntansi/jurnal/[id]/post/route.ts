@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 
-import { requireAuthorization } from "@/lib/auth/authorize";
+import { requireNonFinanceMutationAuthorization } from "@/lib/auth/authorize";
 import { writeAuditTrail } from "@/modules/siklus-pengeluaran/audit-trail/audit-trail.writer";
 import {
   JurnalProduksiConflictError,
@@ -15,7 +15,10 @@ type RouteContext = {
 
 export async function POST(_request: Request, context: RouteContext) {
   try {
-    const auth = await requireAuthorization("produksi", "journals:post");
+    const auth = await requireNonFinanceMutationAuthorization(
+      "produksi",
+      "journals:post",
+    );
     if (!auth.authorized) return auth.response;
 
     const { id } = await context.params;

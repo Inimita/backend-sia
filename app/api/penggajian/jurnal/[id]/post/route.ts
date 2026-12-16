@@ -1,12 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuthorization } from "@/lib/auth/authorize";
+import { requireNonFinanceMutationAuthorization } from "@/lib/auth/authorize";
 import * as jurnalService from "@/modules/penggajian/jurnal/jurnal.service";
 
 export async function PATCH(
   _req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
-  const auth = await requireAuthorization("penggajian", "journals:post");
+  const auth = await requireNonFinanceMutationAuthorization(
+    "penggajian",
+    "journals:post",
+  );
   if (!auth.authorized) {
     return auth.response;
   }

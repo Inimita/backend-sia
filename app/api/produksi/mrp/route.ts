@@ -1,9 +1,13 @@
 import { NextResponse } from "next/server";
+import { requireFinanceCycleRead } from "@/lib/auth/authorize";
 import * as service from "@/modules/produksi/mrp/mrp.service";
 
 // GET /api/produksi/mrp
 // Ringkasan kebutuhan bahan baku vs stok tersedia
 export async function GET() {
+  const auth = await requireFinanceCycleRead("produksi", "cycle:read");
+  if (!auth.authorized) return auth.response;
+
   try {
     const data = await service.getMrpSummary();
     return NextResponse.json({ data }, { status: 200 });

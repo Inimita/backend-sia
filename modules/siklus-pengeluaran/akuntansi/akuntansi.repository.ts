@@ -167,11 +167,13 @@ export async function findAllJurnal(
 ) {
   let countQuery = supabaseAdmin
     .from(JURNAL_TABLE)
-    .select("jurnal_id", { count: "exact", head: true });
+    .select("jurnal_id", { count: "exact", head: true })
+    .eq("siklus", "pengeluaran");
 
   let dataQuery = supabaseAdmin
     .from(JURNAL_TABLE)
     .select(JURNAL_COLUMNS)
+    .eq("siklus", "pengeluaran")
     .order("jurnal_id", { ascending: false })
     .limit(options.limit + 1);
 
@@ -222,6 +224,7 @@ export async function findJurnalById(
     .from(JURNAL_TABLE)
     .select(JURNAL_COLUMNS)
     .eq("jurnal_id", id)
+    .eq("siklus", "pengeluaran")
     .maybeSingle();
 
   throwIfError(error);
@@ -264,6 +267,7 @@ export async function createJurnal(
     .from(JURNAL_TABLE)
     .insert({
       ...input,
+      siklus: "pengeluaran",
       no_jurnal: generateJournalNumber(),
     })
     .select(JURNAL_COLUMNS)
