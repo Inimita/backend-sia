@@ -27,7 +27,7 @@ export async function findAll() {
         status
       ),
       penyimpanan_gudang(
-      d_penyimpanan,
+      id_penyimpanan,
       lokasi_rak,
       tanggal_simpan,
       jumlah_tersimpan
@@ -318,3 +318,5 @@ export async function createOtorisasi(input: {
   if (error) throw error;
   return data;
 }
+
+
