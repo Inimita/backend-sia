@@ -6,12 +6,15 @@
  */
 
 import { randomBytes } from "node:crypto";
+import { syncCashSaleOrderToCoreJournal } from "../../adapters/core-transaction.adapter.js";
 import { appendAuditLog } from "../../core-bridge/audit.bridge.js";
 import { assertNotCreator } from "../../core-bridge/auth.bridge.js";
 import {
   checkStockAvailability,
+  getRevenueProductById,
   releaseStockReservation,
   reserveStock,
+  REVENUE_WAREHOUSES,
   verifyDispatchableStock,
 } from "../../core-bridge/inventory.bridge.js";
 import {
@@ -52,6 +55,7 @@ import {
   insertSalesOrderItemRows,
   insertStockCheckRows,
   markSalesOrderCancelledOnFailure,
+  saveSalesOrderMetaOverlay,
   updateCreditApprovalDecisionRow,
   updateDiscountAuthorizationDecisionRow,
   updateSalesOrderHeaderWithVersion,
@@ -185,8 +189,18 @@ export async function createSalesOrder(rawBody, actor, idempotencyKey = null) {
     );
   }
 
-  // 3. Kalkulasi deterministik subtotal, discountAmount, dan totalAmount via money.bridge.js
-  const lineTotalsMinor = input.items.map((item) =>
+  // 3. Kunci harga satuan ke harga jual katalog produk & kalkulasi deterministik via money.bridge.js
+  const normalizedItems = input.items.map((item) => {
+    const catalogProduct = getRevenueProductById(item.productId);
+    const lockedUnitPrice =
+      catalogProduct?.sellingPriceMinor ?? item.unitPrice ?? 0;
+    return {
+      ...item,
+      unitPrice: lockedUnitPrice,
+    };
+  });
+
+  const lineTotalsMinor = normalizedItems.map((item) =>
     mulQtyMinor(item.unitPrice, item.quantity),
   );
   const subtotalMinor = addMinor(...lineTotalsMinor);
@@ -199,6 +213,18 @@ export async function createSalesOrder(rawBody, actor, idempotencyKey = null) {
   // 4. Evaluasi kebutuhan otorisasi diskon (> 5.00%) & eksposur kredit customer
   const discountBps = discountRateToBps(input.discountRate);
   const needsDiscountApproval = discountBps > STANDARD_DISCOUNT_LIMIT_BPS;
+  const paymentMethod = input.paymentMethod ?? "KREDIT";
+  const matchedWarehouse = input.warehouseId
+    ? REVENUE_WAREHOUSES.find(
+        (w) =>
+          w.warehouseId === String(input.warehouseId) ||
+          w.warehouseCode === String(input.warehouseId),
+      )
+    : null;
+  const resolvedWarehouseName =
+    input.warehouseName ??
+    matchedWarehouse?.warehouseName ??
+    "Gudang Jadi Cimahi";
 
   const customerCreditLimitMinor = numericStringToMinor(
     customerRow.credit_limit,
@@ -209,7 +235,7 @@ export async function createSalesOrder(rawBody, actor, idempotencyKey = null) {
   );
   const projectedExposureMinor = addMinor(
     exposureBreakdown.priorExposureMinor,
-    totalAmountMinor,
+    paymentMethod === "TUNAI" ? 0 : totalAmountMinor,
   );
   const remainingLimitMinor = subMinor(
     customerCreditLimitMinor,
@@ -217,11 +243,17 @@ export async function createSalesOrder(rawBody, actor, idempotencyKey = null) {
   );
 
   const needsCreditApproval =
-    totalAmountMinor > 0 && projectedExposureMinor > customerCreditLimitMinor;
+    paymentMethod === "KREDIT" &&
+    totalAmountMinor > 0 &&
+    projectedExposureMinor > customerCreditLimitMinor;
 
   const initialCreditStatus = needsCreditApproval ? "PENDING" : "NOT_REQUIRED";
   const initialOrderStatus =
-    needsDiscountApproval || needsCreditApproval ? "PENDING_APPROVAL" : "DRAFT";
+    needsDiscountApproval || needsCreditApproval
+      ? "PENDING_APPROVAL"
+      : paymentMethod === "TUNAI"
+        ? "CONFIRMED"
+        : "DRAFT";
 
   const soDate = input.soDate ?? getJakartaToday();
   const soNumber = input.soNumber ?? generateSalesOrderNumber(soDate);
@@ -233,6 +265,8 @@ export async function createSalesOrder(rawBody, actor, idempotencyKey = null) {
     createdBy: actor.userId,
     soDate,
     orderChannel: input.orderChannel,
+    warehouseName: resolvedWarehouseName,
+    paymentMethod,
     customerPoNumber: input.customerPoNumber ?? null,
     subtotalMinor,
     discountAmountMinor,
@@ -243,11 +277,16 @@ export async function createSalesOrder(rawBody, actor, idempotencyKey = null) {
 
   const createdHeader = await insertSalesOrderHeaderRow(headerInsertRow);
   const soId = createdHeader.so_id;
+  saveSalesOrderMetaOverlay(soId, {
+    warehouseId: input.warehouseId ?? matchedWarehouse?.warehouseId ?? "WH-CMH",
+    warehouseName: resolvedWarehouseName,
+    paymentMethod,
+  });
 
   try {
     const [createdItems, createdStockChecks] = await Promise.all([
       insertSalesOrderItemRows(
-        buildSalesOrderDetailInsertRows(soId, input.items),
+        buildSalesOrderDetailInsertRows(soId, normalizedItems),
       ),
       insertStockCheckRows(
         buildStockCheckInsertRows(soId, stockResults, actor.userId),
@@ -283,6 +322,13 @@ export async function createSalesOrder(rawBody, actor, idempotencyKey = null) {
       stockCheckRows: createdStockChecks,
       creditApprovalRow: createdCreditApproval,
     });
+
+    if (paymentMethod === "TUNAI" && !needsDiscountApproval) {
+      await syncCashSaleOrderToCoreJournal(createdDto, {
+        actor,
+        idempotencyKey,
+      });
+    }
 
     await appendAuditLog({
       actor,

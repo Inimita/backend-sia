@@ -50,6 +50,8 @@ const PAYABLE_INVOICE_STATUSES = new Set([
   "OVERDUE",
 ]);
 
+const MAX_INSTALLMENTS_PER_INVOICE = 3;
+
 function unwrapSingleRelation(rel) {
   if (!rel) return null;
   return Array.isArray(rel) ? (rel[0] ?? null) : rel;
@@ -233,6 +235,35 @@ export async function createCashReceipt(
         {
           allocations: [
             `Overpayment pada ${invRow.invoice_number}: maksimal ${currentRemainingBig.toString()}.`,
+          ],
+        },
+      );
+    }
+
+    const priorInstallments = ctx.installmentCountByInvoice?.get(invKey) ?? 0;
+    if (priorInstallments >= MAX_INSTALLMENTS_PER_INVOICE) {
+      throw badRequestError(
+        `Invoice ${invRow.invoice_number} telah mencapai batas maksimal ${MAX_INSTALLMENTS_PER_INVOICE} kali cicilan.`,
+        "MAX_INSTALLMENTS_EXCEEDED",
+        {
+          allocations: [
+            `Batas maksimal ${MAX_INSTALLMENTS_PER_INVOICE} kali cicilan untuk ${invRow.invoice_number} telah terlampaui.`,
+          ],
+        },
+      );
+    }
+
+    const nextInstallmentNumber = priorInstallments + 1;
+    if (
+      nextInstallmentNumber === MAX_INSTALLMENTS_PER_INVOICE &&
+      allocBig < currentRemainingBig
+    ) {
+      throw badRequestError(
+        "Pembayaran cicilan ke-3 wajib melunasi seluruh sisa piutang",
+        "FINAL_INSTALLMENT_MUST_SETTLE",
+        {
+          allocations: [
+            "Pembayaran cicilan ke-3 wajib melunasi seluruh sisa piutang",
           ],
         },
       );

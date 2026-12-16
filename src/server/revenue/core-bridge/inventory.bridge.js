@@ -23,32 +23,76 @@ export const RETURN_ITEM_CLASSIFICATIONS = Object.freeze({
 const DEFAULT_STUB_PRODUCTS = [
   {
     productId: 1,
-    sku: "PRD-0001",
-    productName: "Produk Standar A",
-    unitCostMinor: 7500000, // Rp75.000,00
+    sku: "PRD-FC1L",
+    productName: "Ultra Milk Full Cream 1L",
+    packSpec: "12 × 1L Aseptik",
+    unit: "karton",
+    unitCostMinor: 5400000, // HPP Rp54.000,00 / karton
+    sellingPriceMinor: 14400000, // Harga Jual Rp144.000,00 / karton
     qtyOnHand: 500,
     qtyReserved: 0,
     qtyHeld: 0,
   },
   {
     productId: 2,
-    sku: "PRD-0002",
-    productName: "Produk Standar B",
-    unitCostMinor: 12000000, // Rp120.000,00
-    qtyOnHand: 250,
+    sku: "PRD-COK250",
+    productName: "Ultra Milk Cokelat 250ml",
+    packSpec: "24 × 250ml Aseptik",
+    unit: "karton",
+    unitCostMinor: 4850000, // HPP Rp48.500,00 / karton
+    sellingPriceMinor: 9600000, // Harga Jual Rp96.000,00 / karton
+    qtyOnHand: 450,
     qtyReserved: 0,
     qtyHeld: 0,
   },
   {
     productId: 3,
-    sku: "PRD-0003",
-    productName: "Produk Standar C",
-    unitCostMinor: 35000000, // Rp350.000,00
-    qtyOnHand: 100,
+    sku: "PRD-KI250",
+    productName: "Sari Kacang Ijo 250ml",
+    packSpec: "24 × 250ml Aseptik",
+    unit: "karton",
+    unitCostMinor: 3950000, // HPP Rp39.500,00 / karton
+    sellingPriceMinor: 8400000, // Harga Jual Rp84.000,00 / karton
+    qtyOnHand: 400,
     qtyReserved: 10,
     qtyHeld: 5,
   },
+  {
+    productId: 4,
+    sku: "PRD-TK300",
+    productName: "Teh Kotak Jasmine 300ml",
+    packSpec: "24 × 300ml Aseptik",
+    unit: "karton",
+    unitCostMinor: 3600000, // HPP Rp36.000,00 / karton
+    sellingPriceMinor: 7200000, // Harga Jual Rp72.000,00 / karton
+    qtyOnHand: 600,
+    qtyReserved: 0,
+    qtyHeld: 0,
+  },
 ];
+
+export const REVENUE_WAREHOUSES = Object.freeze([
+  Object.freeze({
+    warehouseId: "WH-CMH",
+    warehouseCode: "WH-CMH",
+    warehouseName: "Gudang Jadi Cimahi",
+    region: "Jawa Barat",
+  }),
+  Object.freeze({
+    warehouseId: "WH-BDG",
+    warehouseCode: "WH-BDG",
+    warehouseName: "Gudang Distribusi Bandung",
+    region: "Jawa Barat",
+  }),
+  Object.freeze({
+    warehouseId: "WH-SMG",
+    warehouseCode: "WH-SMG",
+    warehouseName: "Gudang Distribusi Semarang",
+    region: "Jawa Tengah",
+  }),
+]);
+
+const STUB_CATALOG_VERSION = "ultrajaya-v2";
 
 function isStubMode() {
   return process.env.REVENUE_USE_CORE_STUBS === "true";
@@ -68,21 +112,76 @@ function assertStubModeConnected() {
  *   productId: number,
  *   sku: string,
  *   productName: string,
+ *   packSpec: string,
+ *   unit: string,
  *   unitCostMinor: number,
+ *   sellingPriceMinor: number,
  *   qtyOnHand: number,
  *   qtyReserved: number,
  *   qtyHeld: number
  * }>}
  */
 function getInventoryStubStore() {
-  if (!globalThis.__revenueInventoryStubStore) {
+  if (
+    !globalThis.__revenueInventoryStubStore ||
+    globalThis.__revenueInventoryStubVersion !== STUB_CATALOG_VERSION
+  ) {
     const initialMap = new Map();
     for (const item of DEFAULT_STUB_PRODUCTS) {
       initialMap.set(String(item.productId), { ...item });
     }
     globalThis.__revenueInventoryStubStore = initialMap;
+    globalThis.__revenueInventoryStubVersion = STUB_CATALOG_VERSION;
   }
   return globalThis.__revenueInventoryStubStore;
+}
+
+/**
+ * Mengembalikan daftar produk katalog Siklus Pendapatan beserta satuan, HPP, harga jual, dan stok tersedia.
+ */
+export function listRevenueProducts() {
+  const store = getInventoryStubStore();
+  return Array.from(store.values()).map((item) => ({
+    productId: item.productId,
+    sku: item.sku,
+    productName: item.productName,
+    packSpec: item.packSpec,
+    unit: item.unit,
+    hppMinor: item.unitCostMinor,
+    unitCostMinor: item.unitCostMinor,
+    sellingPriceMinor: item.sellingPriceMinor,
+    unitPriceMinor: item.sellingPriceMinor,
+    qtyOnHand: item.qtyOnHand,
+    qtyReserved: item.qtyReserved,
+    qtyHeld: item.qtyHeld,
+    qtyAvailable: Math.max(0, item.qtyOnHand - item.qtyReserved - item.qtyHeld),
+  }));
+}
+
+/**
+ * Mengambil satu produk katalog berdasarkan `productId`.
+ * @param {number | string} productId
+ */
+export function getRevenueProductById(productId) {
+  const store = getInventoryStubStore();
+  const record = store.get(String(productId));
+  if (!record) return null;
+  return {
+    ...record,
+    hppMinor: record.unitCostMinor,
+    unitPriceMinor: record.sellingPriceMinor,
+    qtyAvailable: Math.max(
+      0,
+      record.qtyOnHand - record.qtyReserved - record.qtyHeld,
+    ),
+  };
+}
+
+/**
+ * Mengembalikan daftar master gudang pengiriman Siklus Pendapatan.
+ */
+export function listRevenueWarehouses() {
+  return [...REVENUE_WAREHOUSES];
 }
 
 /**

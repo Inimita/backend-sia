@@ -211,6 +211,8 @@ export async function findCashReceiptValidationContext({
 
   /** @type {Map<string, bigint>} */
   const paidByInvoiceBig = new Map();
+  /** @type {Map<string, number>} */
+  const installmentCountByInvoice = new Map();
   const seenAllocKeys = new Set();
   for (const alloc of allocRows) {
     const key =
@@ -226,6 +228,10 @@ export async function findCashReceiptValidationContext({
       invKey,
       (paidByInvoiceBig.get(invKey) ?? 0n) +
         numericStringToMinorBigInt(alloc.applied_amount, "appliedAmount"),
+    );
+    installmentCountByInvoice.set(
+      invKey,
+      (installmentCountByInvoice.get(invKey) ?? 0) + 1,
     );
   }
 
@@ -250,6 +256,7 @@ export async function findCashReceiptValidationContext({
     customerRow: customerRes.data,
     invoiceRows: invoicesRes.data ?? [],
     paidByInvoiceBig,
+    installmentCountByInvoice,
     creditedByInvoiceBig,
     duplicateBankRefReceipt,
   };
