@@ -1,4 +1,3 @@
-
 import * as repository from "./batches.repository";
 import {
   assertProductionJournalMappingConfigured,
@@ -168,10 +167,15 @@ export async function confirmStorage(id: number, input: unknown) {
     throw new Error("Batch belum dirilis QC");
   }
 
+  if (!existing.actual_quantity || existing.actual_quantity <= 0) {
+    throw new Error("Jumlah hasil produksi batch belum tersedia");
+  }
+
   await repository.upsertStorage({
     id_batch: id,
     lokasi_rak: validated.asrs_location,
     tanggal_simpan: new Date().toISOString().split("T")[0],
+    jumlah_tersimpan: existing.actual_quantity,
   });
 
   await repository.update(id, {
@@ -186,7 +190,9 @@ export async function saveHppCosts(id: number, input: unknown) {
   const existing = await repository.findById(id);
   if (!existing) throw new Error("Batch tidak ditemukan");
   if (!existing.actual_quantity || existing.actual_quantity <= 0) {
-    throw new Error("Hasil produksi batch harus dicatat sebelum biaya HPP diinput");
+    throw new Error(
+      "Hasil produksi batch harus dicatat sebelum biaya HPP diinput",
+    );
   }
 
   await repository.upsertBiaya({

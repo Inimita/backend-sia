@@ -28,9 +28,10 @@ export async function findAll() {
         status
       ),
       penyimpanan_gudang(
-        id_penyimpanan,
-        lokasi_rak,
-        tanggal_simpan
+      id_penyimpanan,
+      lokasi_rak,
+      tanggal_simpan,
+      jumlah_tersimpan
       ),
       biaya_produksi(
         biaya_bahan_baku,
@@ -75,9 +76,10 @@ export async function findById(id: number) {
         status
       ),
       penyimpanan_gudang(
-        id_penyimpanan,
-        lokasi_rak,
-        tanggal_simpan
+      id_penyimpanan,
+      lokasi_rak,
+      tanggal_simpan,
+      jumlah_tersimpan
       ),
       biaya_produksi(
         biaya_bahan_baku,
@@ -257,6 +259,7 @@ export async function upsertStorage(input: {
   id_batch: number;
   lokasi_rak: string;
   tanggal_simpan: string;
+  jumlah_tersimpan: number;
 }) {
   const { data, error } = await supabaseAdmin
     .from("penyimpanan_gudang")
@@ -317,3 +320,5 @@ export async function createOtorisasi(input: {
   if (error) throw error;
   return data;
 }
+
+
