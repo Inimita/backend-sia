@@ -33,8 +33,8 @@ BEGIN
   END IF;
 
   IF p_periode IS NULL OR p_periode !~
-    '^(Januari|Februari|Maret|April|Mei|Juni|Juli|Agustus|September|Oktober|November|Desember) [0-9]{4}$' THEN
-    RAISE EXCEPTION 'Periode harus menggunakan format Bulan Tahun'
+    '^(Januari|Februari|Maret|April|Mei|Juni|Juli|Agustus|September|Oktober|November|Desember) [0-9]{4} - Week [1-4]$' THEN
+    RAISE EXCEPTION 'Periode harus menggunakan format Bulan Tahun - Week 1 sampai Week 4'
       USING ERRCODE = '22023';
   END IF;
 

@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 import * as repository from "./akuntansi.repository";
 import {
   createJurnalSiklusSchema,
@@ -29,7 +31,7 @@ function toCents(value: number | string | null | undefined): bigint {
   const text = String(value).trim();
   const match = /^(-)?(\d+)(?:\.(\d{1,2})\d*)?$/.exec(text);
   if (!match) {
-    throw new Error(`Nilai uang tidak valid: ${text}`);
+    throw new AkuntansiError(422, `Nilai uang tidak valid: ${text}`);
   }
   const cents = BigInt(match[2]) * HUNDRED + BigInt((match[3] ?? "").padEnd(2, "0"));
   return match[1] ? -cents : cents;
@@ -241,6 +243,169 @@ export async function postJurnal(
   await repository.postJurnalAtomic({ jurnal_id: id, siklus, actor_id: actorId });
 
   return getJurnalDetail(siklus, id);
+}
+
+const financeJournalUpdateSchema = z
+  .object({
+    tanggal_jurnal: z.iso.date(),
+    deskripsi: z.string().trim().min(1).max(500),
+    details: z
+      .array(
+        z.object({
+          akun_id: z.number().int().positive(),
+          debit: z.union([z.number(), z.string()]),
+          kredit: z.union([z.number(), z.string()]),
+        }),
+      )
+      .min(2)
+      .max(200),
+  })
+  .strict();
+
+export async function listFinanceJournals(actorId: number) {
+  const [sharedRows, payrollRows] = await Promise.all([
+    repository.listAllJurnalRows(),
+    repository.listPayrollJournalRows(),
+  ]);
+  const details = await repository.findDetailsByJurnalIds(
+    sharedRows.map((row) => row.jurnal_id),
+  );
+  const totalsByJournal = new Map<number, { debit: bigint; kredit: bigint }>();
+  for (const detail of details) {
+    const total = totalsByJournal.get(detail.jurnal_id) ?? {
+      debit: ZERO,
+      kredit: ZERO,
+    };
+    total.debit += toCents(detail.debit);
+    total.kredit += toCents(detail.kredit);
+    totalsByJournal.set(detail.jurnal_id, total);
+  }
+
+  const shared = sharedRows.map((row) => {
+    const total = totalsByJournal.get(row.jurnal_id) ?? {
+      debit: ZERO,
+      kredit: ZERO,
+    };
+    return {
+      key: `journal-${row.jurnal_id}`,
+      jurnal_id: row.jurnal_id,
+      siklus: row.siklus,
+      no_jurnal: row.no_jurnal,
+      tanggal_jurnal: row.tanggal_jurnal,
+      deskripsi: row.deskripsi,
+      jenis_sumber: row.jenis_sumber,
+      status: row.status,
+      total_debit: toRupiah(total.debit),
+      total_kredit: toRupiah(total.kredit),
+      dibuat_oleh: row.dibuat_oleh,
+      can_edit: row.dibuat_oleh === actorId && row.status === "Draft",
+      legacy_payroll: false,
+    };
+  });
+
+  const payroll = payrollRows.map((row) => ({
+    key: `payroll-${row.id_jurnal}`,
+    jurnal_id: row.id_jurnal,
+    siklus: "penggajian" as const,
+    no_jurnal: `PAY-${row.id_jurnal}`,
+    tanggal_jurnal: row.tgl_jurnal,
+    deskripsi: `Payroll #${row.id_penggajian}, akun #${row.akun_id}`,
+    jenis_sumber: "JURNAL_PAYROLL",
+    status: row.status_posting === "Posted" ? "Diposting" : row.status_posting,
+    total_debit: Number(row.debit ?? 0),
+    total_kredit: Number(row.kredit ?? 0),
+    dibuat_oleh: null,
+    can_edit: false,
+    legacy_payroll: true,
+  }));
+
+  return [...shared, ...payroll].sort((a, b) =>
+    String(b.tanggal_jurnal ?? "").localeCompare(
+      String(a.tanggal_jurnal ?? ""),
+    ),
+  );
+}
+
+export async function getFinanceJournalDetail(rawId: unknown) {
+  const id = jurnalIdSchema.parse(rawId);
+  const jurnal = await repository.findJurnalById(id);
+  if (!jurnal) throw new AkuntansiError(404, "Jurnal tidak ditemukan");
+  return getJurnalDetail(jurnal.siklus, id);
+}
+
+export async function updateOwnFinanceJournal(
+  rawId: unknown,
+  rawInput: unknown,
+  actorId: number,
+) {
+  const id = jurnalIdSchema.parse(rawId);
+  const jurnal = await repository.findJurnalById(id);
+  if (!jurnal || jurnal.dibuat_oleh !== actorId) {
+    throw new AkuntansiError(404, "Jurnal tidak ditemukan atau bukan milik Anda");
+  }
+  if (jurnal.status !== "Draft") {
+    throw new AkuntansiError(422, "Hanya Draft milik sendiri yang dapat diperbarui");
+  }
+
+  const input = financeJournalUpdateSchema.parse(rawInput);
+  let totalDebit = ZERO;
+  let totalKredit = ZERO;
+  const details = input.details.map((line, index) => {
+    const debit = toCents(line.debit);
+    const kredit = toCents(line.kredit);
+    if (debit < ZERO || kredit < ZERO || (debit > ZERO) === (kredit > ZERO)) {
+      throw new AkuntansiError(
+        422,
+        `Baris ${index + 1} harus berisi debit atau kredit positif saja`,
+      );
+    }
+    totalDebit += debit;
+    totalKredit += kredit;
+    return {
+      akun_id: line.akun_id,
+      debit: centsToDecimalString(debit),
+      kredit: centsToDecimalString(kredit),
+    };
+  });
+
+  if (totalDebit !== totalKredit) {
+    throw new AkuntansiError(422, "Jurnal tidak seimbang");
+  }
+
+  const accounts = await repository.listAkun();
+  const accountIds = new Set(accounts.map((account) => account.akun_id));
+  if (details.some((detail) => !accountIds.has(detail.akun_id))) {
+    throw new AkuntansiError(422, "Terdapat akun jurnal yang tidak ditemukan");
+  }
+
+  try {
+    await repository.updateJurnalDraftAtomic({
+      jurnal_id: id,
+      actor_id: actorId,
+      tanggal_jurnal: input.tanggal_jurnal,
+      deskripsi: input.deskripsi,
+      details,
+    });
+  } catch (error) {
+    if (error instanceof Error) {
+      if (error.message.includes("bukan milik Anda")) {
+        throw new AkuntansiError(404, "Jurnal tidak ditemukan atau bukan milik Anda");
+      }
+      if (
+        error.message.includes("Hanya jurnal Draft") ||
+        error.message.includes("Jurnal tidak seimbang") ||
+        error.message.includes("tidak dapat diubah") ||
+        error.message.includes("wajib diisi") ||
+        error.message.includes("minimal memiliki") ||
+        error.message.includes("Akun pada baris")
+      ) {
+        throw new AkuntansiError(422, error.message);
+      }
+    }
+    throw error;
+  }
+
+  return getJurnalDetail(jurnal.siklus, id);
 }
 
 // ── BUKU BESAR ─────────────────────────────────────────────

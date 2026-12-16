@@ -1,7 +1,7 @@
 import * as repository from "./orders.repository";
 import * as batchesRepository from "../batches/batches.repository";
 import { createOrderSchema, updateOrderSchema } from "./orders.schema";
-
+import { generateMpsCode } from "./orders.utils";
 
 export async function getAllOrders() {
   return repository.findAll();
@@ -15,7 +15,13 @@ export async function getOrderById(id: string) {
 
 export async function createOrder(input: unknown) {
   const validated = createOrderSchema.parse(input);
-  return repository.create(validated);
+  const rencana = await repository.findRencanaById(validated.id_rencana);
+  if (!rencana) throw new Error("Rencana produksi tidak ditemukan");
+
+  return repository.create({
+    ...validated,
+    mps_code: generateMpsCode(rencana.periode, validated.id_order),
+  });
 }
 
 export async function updateOrder(id: string, input: unknown) {

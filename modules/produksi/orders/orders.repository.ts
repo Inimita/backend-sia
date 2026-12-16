@@ -67,6 +67,17 @@ export async function findById(id: string) {
   return data;
 }
 
+export async function findRencanaById(id: number) {
+  const { data, error } = await supabaseAdmin
+    .from("rencana_produksi")
+    .select("id_rencana, periode")
+    .eq("id_rencana", id)
+    .maybeSingle();
+
+  if (error) throw error;
+  return data;
+}
+
 export async function create(input: CreateOrderInput) {
   const { data, error } = await supabaseAdmin
     .from(TABLE)

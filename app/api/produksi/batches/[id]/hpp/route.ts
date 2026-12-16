@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuthorization } from "@/lib/auth/authorize";
+import { writeAuditTrail } from "@/modules/siklus-pengeluaran/audit-trail/audit-trail.writer";
 import * as service from "@/modules/produksi/batches/batches.service";
 
 type Params = { params: Promise<{ id: string }> };
@@ -13,7 +14,20 @@ export async function PATCH(request: NextRequest, { params }: Params) {
   try {
     const { id } = await params;
     const body = await request.json();
-    const data = await service.reviewHpp(Number(id), body);
+    const data = await service.reviewHpp(
+      Number(id),
+      body,
+      auth.context.id_user,
+    );
+    for (const journal of data.jurnal_otomatis) {
+      await writeAuditTrail({
+        nama_tabel: "jurnal",
+        rekaman_id: journal.jurnal_id,
+        aksi: "CREATE",
+        actorId: auth.context.id_user,
+        nilai_baru: journal,
+      });
+    }
     return NextResponse.json(
       { message: "HPP berhasil ditinjau dan diverifikasi", data },
       { status: 200 }
