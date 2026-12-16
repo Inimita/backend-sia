@@ -11,6 +11,7 @@ export async function findAll() {
   rencana_produksi(
     id_rencana,
     periode,
+    satuan,
     bom(
       id_bom,
       versi,
@@ -44,6 +45,7 @@ export async function findById(id: string) {
       rencana_produksi(
         id_rencana,
         periode,
+        satuan,
         bom(
           id_bom,
           versi,
