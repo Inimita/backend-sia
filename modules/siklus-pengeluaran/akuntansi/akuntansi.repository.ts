@@ -32,7 +32,7 @@ const AKUN_COLUMNS =
   "akun_id,akun_kode,akun_nama,grup_akun_id,saldo_normal";
 
 const JURNAL_COLUMNS =
-  "jurnal_id,no_jurnal,tanggal_jurnal,deskripsi,jenis_sumber,sumber_id,status,dibuat_oleh,diposting_oleh,tanggal_posting";
+  "jurnal_id,no_jurnal,tanggal_jurnal,deskripsi,jenis_sumber,sumber_id,status,siklus,dibuat_oleh,diposting_oleh,tanggal_posting";
 
 const JURNAL_DETAIL_COLUMNS =
   "jurnal_detail_id,jurnal_id,akun_id,debit,kredit";
@@ -135,6 +135,23 @@ export async function findAkunById(
   return data as unknown as AkunRecord | null;
 }
 
+export async function findAkunByKodes(
+  kodes: string[],
+): Promise<AkunRecord[]> {
+  if (kodes.length === 0) {
+    return [];
+  }
+
+  const { data, error } = await supabaseAdmin
+    .from(AKUN_TABLE)
+    .select(AKUN_COLUMNS)
+    .in("akun_kode", kodes);
+
+  throwIfError(error);
+
+  return (data ?? []) as unknown as AkunRecord[];
+}
+
 export async function findAkunByIds(
   ids: number[],
 ): Promise<AkunRecord[]> {
@@ -168,11 +185,13 @@ export async function findAllJurnal(
 ) {
   let countQuery = supabaseAdmin
     .from(JURNAL_TABLE)
-    .select("jurnal_id", { count: "exact", head: true });
+    .select("jurnal_id", { count: "exact", head: true })
+    .eq("siklus", "pengeluaran");
 
   let dataQuery = supabaseAdmin
     .from(JURNAL_TABLE)
     .select(JURNAL_COLUMNS)
+    .eq("siklus", "pengeluaran")
     .order("jurnal_id", { ascending: false })
     .limit(options.limit + 1);
 
@@ -230,6 +249,24 @@ export async function findJurnalById(
   return data as unknown as JurnalRecord | null;
 }
 
+export async function findJurnalBySource(
+  jenisSumber: string,
+  sumberId: number,
+): Promise<JurnalRecord | null> {
+  const { data, error } = await supabaseAdmin
+    .from(JURNAL_TABLE)
+    .select(JURNAL_COLUMNS)
+    .eq("jenis_sumber", jenisSumber)
+    .eq("sumber_id", sumberId)
+    .order("jurnal_id", { ascending: true })
+    .limit(1)
+    .maybeSingle();
+
+  throwIfError(error);
+
+  return data as unknown as JurnalRecord | null;
+}
+
 export async function findJurnalDetails(
   jurnalId: number,
 ): Promise<JurnalDetailRecord[]> {
@@ -237,6 +274,24 @@ export async function findJurnalDetails(
     .from(JURNAL_DETAIL_TABLE)
     .select(JURNAL_DETAIL_COLUMNS)
     .eq("jurnal_id", jurnalId)
+    .order("jurnal_detail_id", { ascending: true });
+
+  throwIfError(error);
+
+  return (data ?? []) as unknown as JurnalDetailRecord[];
+}
+
+export async function findJurnalDetailsByJurnalIds(
+  jurnalIds: number[],
+): Promise<JurnalDetailRecord[]> {
+  if (jurnalIds.length === 0) {
+    return [];
+  }
+
+  const { data, error } = await supabaseAdmin
+    .from(JURNAL_DETAIL_TABLE)
+    .select(JURNAL_DETAIL_COLUMNS)
+    .in("jurnal_id", jurnalIds)
     .order("jurnal_detail_id", { ascending: true });
 
   throwIfError(error);

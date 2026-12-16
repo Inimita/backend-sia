@@ -186,6 +186,7 @@ export async function POST(request: NextRequest) {
         "Identitas pengguna tidak valid",
         "Faktur harus berstatus Menunggu Pencocokan dan tidak sedang ditahan",
         "Pemasok pada faktur tidak sama dengan pemasok pada PO",
+        "Faktur tidak sesuai dengan PO yang dipilih",
         "PO belum disetujui",
         "Penerimaan barang tidak berasal dari PO yang dipilih",
         "Penerimaan barang belum menyelesaikan QC atau tidak memiliki barang yang lolos",

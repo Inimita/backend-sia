@@ -1,4 +1,5 @@
 import * as repository from "./transaksi-utang.repository";
+import { createAutoJurnalForUtang } from "../akuntansi/akuntansi.service";
 
 import {
   createTransaksiUtangSchema,
@@ -8,8 +9,15 @@ import {
 
 import type {
   CreateTransaksiUtangInput,
+  FakturUtangRecord,
   ListTransaksiUtangOptions,
+  PemasokUtangRecord,
+  PoUtangRecord,
+  TransaksiUtangEnrichedRecord,
   TransaksiUtangInsert,
+  TransaksiUtangListResult,
+  TransaksiUtangRecord,
+  TransaksiUtangWithDocuments,
 } from "./transaksi-utang.types";
 
 const MAX_INTEGER_ID = 2147483647;
@@ -70,23 +78,93 @@ function getTodayJakarta(): string {
   return `${values.year}-${values.month}-${values.day}`;
 }
 
+function enrichUtangRecord(
+  utang: TransaksiUtangRecord,
+  faktur: FakturUtangRecord | null,
+  po: PoUtangRecord | null,
+  pemasok: PemasokUtangRecord | null,
+): TransaksiUtangEnrichedRecord {
+  const pemasokId = faktur?.pemasok_id ?? po?.pemasok_id ?? pemasok?.pemasok_id ?? null;
+
+  return {
+    ...utang,
+    pemasok_id: pemasokId,
+    kode_pemasok: pemasok?.kode_pemasok ?? null,
+    nama_pemasok: pemasok?.nama_pemasok ?? null,
+    nomor_faktur: faktur?.nomor_faktur ?? null,
+    status_pencocokan: faktur?.status_pencocokan ?? null,
+    no_po: po?.no_po ?? null,
+    pemasok,
+    faktur,
+    pesanan_pembelian: po,
+  };
+}
+
 /**
- * Daftar transaksi utang.
+ * Daftar transaksi utang beserta ringkasan pemasok, faktur, dan PO.
  */
 export async function listTransaksiUtang(
   rawQuery: unknown = {},
-) {
+): Promise<TransaksiUtangListResult> {
   const options = listTransaksiUtangQuerySchema.parse(rawQuery);
 
-  return repository.findAll(
+  const result = await repository.findAll(
     options as ListTransaksiUtangOptions,
   );
+
+  if (result.items.length === 0) {
+    return {
+      items: [],
+      total: result.total,
+      nextCursor: result.nextCursor,
+    };
+  }
+
+  const fakturIds = [...new Set(result.items.map((item) => item.faktur_id))];
+  const poIds = [...new Set(result.items.map((item) => item.po_id))];
+
+  const [fakturs, pos] = await Promise.all([
+    repository.findFakturByIds(fakturIds),
+    repository.findPoByIds(poIds),
+  ]);
+
+  const fakturById = new Map(fakturs.map((f) => [f.faktur_id, f]));
+  const poById = new Map(pos.map((p) => [p.po_id, p]));
+
+  const pemasokIds = [
+    ...new Set(
+      [
+        ...fakturs.map((f) => f.pemasok_id),
+        ...pos.map((p) => p.pemasok_id),
+      ].filter((id): id is number => Number.isInteger(id) && id > 0),
+    ),
+  ];
+
+  const pemasoks = await repository.findPemasokByIds(pemasokIds);
+  const pemasokById = new Map(pemasoks.map((s) => [s.pemasok_id, s]));
+
+  const enrichedItems = result.items.map((utang) => {
+    const faktur = fakturById.get(utang.faktur_id) ?? null;
+    const po = poById.get(utang.po_id) ?? null;
+    const pemasokId = faktur?.pemasok_id ?? po?.pemasok_id ?? null;
+    const pemasok = pemasokId !== null ? (pemasokById.get(pemasokId) ?? null) : null;
+
+    return enrichUtangRecord(utang, faktur, po, pemasok);
+  });
+
+  return {
+    items: enrichedItems,
+    total: result.total,
+    nextCursor: result.nextCursor,
+  };
 }
 
 /**
  * Detail transaksi utang beserta dokumen sumbernya.
  */
-export async function getTransaksiUtangById(rawId: unknown) {
+export async function getTransaksiUtangById(
+  rawId: unknown,
+): Promise<TransaksiUtangWithDocuments> {
   const id = transaksiUtangIdSchema.parse(rawId);
 
   const utang = await repository.findById(id);
@@ -101,10 +179,13 @@ export async function getTransaksiUtangById(rawId: unknown) {
     repository.findPenerimaan(utang.penerimaan_id),
   ]);
 
+  const pemasokId = faktur?.pemasok_id ?? po?.pemasok_id ?? null;
+  const pemasok = pemasokId !== null
+    ? await repository.findPemasok(pemasokId)
+    : null;
+
   return {
-    ...utang,
-    faktur,
-    pesanan_pembelian: po,
+    ...enrichUtangRecord(utang, faktur, po, pemasok),
     penerimaan_barang: penerimaan,
   };
 }
@@ -165,6 +246,14 @@ export async function createTransaksiUtang(
     throw new Error(
       "Pemasok pada faktur tidak sama dengan pemasok pada PO",
     );
+  }
+
+  if (
+    faktur.po_id !== null &&
+    faktur.po_id !== undefined &&
+    faktur.po_id !== po.po_id
+  ) {
+    throw new Error("Faktur tidak sesuai dengan PO yang dipilih");
   }
 
   if (po.status_persetujuan !== "Disetujui") {
@@ -244,5 +333,17 @@ export async function createTransaksiUtang(
     throw error;
   }
 
-  return getTransaksiUtangById(created.utang_id);
+  const createdUtang = await getTransaksiUtangById(created.utang_id);
+
+  await createAutoJurnalForUtang({
+    utangId: created.utang_id,
+    tanggalJurnal: insertData.tanggal_utang,
+    jumlahUtang: insertData.jumlah_utang,
+    pemasokId: createdUtang.pemasok_id,
+    nomorFaktur: createdUtang.nomor_faktur,
+    namaPemasok: createdUtang.nama_pemasok,
+    actorId: validatedActorId,
+  });
+
+  return createdUtang;
 }
