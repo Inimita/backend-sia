@@ -1,8 +1,22 @@
 import { z } from "zod";
 
+export const productionLines = [
+  "Lini Aseptik UHT 1",
+  "Lini Aseptik UHT 2",
+  "Lini Minuman Ringan 1",
+  "Lini Minuman Ringan 2",
+] as const;
+
+export const productionShifts = [
+  "Shift 1 (06:00–14:00)",
+  "Shift 2 (14:00–22:00)",
+] as const;
+
 export const createOrderSchema = z.object({
-  id_order: z.string().min(1),
+  id_order: z.string().min(1).regex(/^[A-Za-z0-9-]+$/),
   id_rencana: z.number().int().positive(),
+  production_line: z.enum(productionLines),
+  shift_label: z.enum(productionShifts),
   tanggal_order: z.string().nullable().optional(),
   target_quantity: z.number().positive().nullable().optional(),
   actual_quantity: z.number().nonnegative().nullable().optional(),

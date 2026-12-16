@@ -107,6 +107,18 @@ export async function findAllJurnalProduksi(
   };
 }
 
+export async function findJurnalProduksiDetailTotals(journalIds: number[]) {
+  if (journalIds.length === 0) return [];
+
+  const { data, error } = await supabaseAdmin
+    .from(JURNAL_DETAIL_TABLE)
+    .select("jurnal_id,debit")
+    .in("jurnal_id", journalIds);
+
+  throwIfError(error);
+  return data ?? [];
+}
+
 export async function findJurnalProduksiById(
   id: number,
 ): Promise<JurnalProduksiRecord | null> {
@@ -151,6 +163,76 @@ export async function findAkunProduksiByIds(ids: number[]) {
   return data ?? [];
 }
 
+export async function findAllAkunProduksi() {
+  const { data, error } = await supabaseAdmin
+    .from(AKUN_TABLE)
+    .select("akun_id,akun_kode,akun_nama")
+    .order("akun_kode", { ascending: true });
+
+  throwIfError(error);
+  return data ?? [];
+}
+
+export async function findProductionJournalMappings() {
+  const { data, error } = await supabaseAdmin
+    .from("production_journal_account_mapping")
+    .select("jenis_sumber,akun_debit_id,akun_kredit_id,updated_at")
+    .order("jenis_sumber", { ascending: true });
+
+  throwIfError(error);
+  return data ?? [];
+}
+
+export async function upsertProductionJournalMappings(
+  rows: Array<{
+    jenis_sumber: JenisSumberJurnalProduksi;
+    akun_debit_id: number | null;
+    akun_kredit_id: number | null;
+    updated_by: number;
+  }>,
+) {
+  const { data, error } = await supabaseAdmin
+    .from("production_journal_account_mapping")
+    .upsert(
+      rows.map((row) => ({ ...row, updated_at: new Date().toISOString() })),
+      { onConflict: "jenis_sumber" },
+    )
+    .select("jenis_sumber,akun_debit_id,akun_kredit_id,updated_at");
+
+  throwIfError(error);
+  return data ?? [];
+}
+
+export async function findProductionJournalMapping(
+  source: JenisSumberJurnalProduksi,
+) {
+  const { data, error } = await supabaseAdmin
+    .from("production_journal_account_mapping")
+    .select("jenis_sumber,akun_debit_id,akun_kredit_id")
+    .eq("jenis_sumber", source)
+    .maybeSingle();
+
+  throwIfError(error);
+  return data;
+}
+
+export async function findJurnalProduksiBySource(
+  source: JenisSumberJurnalProduksi,
+  sourceId: number,
+) {
+  const { data, error } = await supabaseAdmin
+    .from(JURNAL_TABLE)
+    .select(JURNAL_COLUMNS)
+    .eq("jenis_sumber", source)
+    .eq("sumber_id", sourceId)
+    .order("jurnal_id", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  throwIfError(error);
+  return data as unknown as JurnalProduksiRecord | null;
+}
+
 export async function createJurnalProduksi(input: {
   tanggal_jurnal: string;
   deskripsi: string;
@@ -162,6 +244,7 @@ export async function createJurnalProduksi(input: {
     .from(JURNAL_TABLE)
     .insert({
       ...input,
+      siklus: "produksi",
       no_jurnal: generateJournalNumber(),
       status: "Draft",
       diposting_oleh: null,

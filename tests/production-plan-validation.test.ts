@@ -6,28 +6,42 @@ import {
 } from "../modules/produksi/rencana/rencana.calculations";
 import { createRencanaSchema } from "../modules/produksi/rencana/rencana.schema";
 
-test("rencana input accepts canonical month periods and supported units only", () => {
+test("rencana input accepts weeks 1-4 and supported units only", () => {
   const valid = createRencanaSchema.safeParse({
     id_bom: "BOM-1",
-    periode: "Januari 2027",
+    periode: "Januari 2027 - Week 1",
     target_produksi: 100,
     satuan: "karton",
   });
   const typo = createRencanaSchema.safeParse({
     id_bom: "BOM-1",
-    periode: "Januri 2027",
+    periode: "Januri 2027 - Week 1",
+    target_produksi: 100,
+    satuan: "karton",
+  });
+  const lastWeek = createRencanaSchema.safeParse({
+    id_bom: "BOM-1",
+    periode: "Januari 2027 - Week 4",
+    target_produksi: 100,
+    satuan: "karton",
+  });
+  const invalidWeek = createRencanaSchema.safeParse({
+    id_bom: "BOM-1",
+    periode: "Januari 2027 - Week 5",
     target_produksi: 100,
     satuan: "karton",
   });
   const invalidUnit = createRencanaSchema.safeParse({
     id_bom: "BOM-1",
-    periode: "Januari 2027",
+    periode: "Januari 2027 - Week 1",
     target_produksi: 100,
     satuan: "meter",
   });
 
   assert.equal(valid.success, true);
+  assert.equal(lastWeek.success, true);
   assert.equal(typo.success, false);
+  assert.equal(invalidWeek.success, false);
   assert.equal(invalidUnit.success, false);
 });
 

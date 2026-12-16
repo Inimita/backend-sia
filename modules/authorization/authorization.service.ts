@@ -43,6 +43,16 @@ export async function authorizeDuty(
     };
   }
 
+  if (siklus === "produksi" && kode_duty === "journals:write") {
+    const roleCode = await repository.findRoleCode(user.id_role);
+    if (roleCode === "FINANCE_STAFF") {
+      return {
+        allowed: false,
+        message: "PRODUCTION_JOURNAL_WRITE_AUTOMATED",
+      };
+    }
+  }
+
   // 4. Cari assignment aktif user pada siklus
   const assignment = await repository.findActiveAssignment(
     user.id_user,
