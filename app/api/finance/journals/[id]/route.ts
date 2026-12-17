@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ZodError } from "zod";
-import { requireFinanceStaff } from "@/lib/auth/authorize";
+import { requireFinanceAccess, requireFinanceStaff } from "@/lib/auth/authorize";
 import {
   AkuntansiError,
   getFinanceJournalDetail,
@@ -13,7 +13,7 @@ type RouteContext = {
 
 export async function GET(_request: NextRequest, { params }: RouteContext) {
   try {
-    const auth = await requireFinanceStaff();
+    const auth = await requireFinanceAccess();
     if (!auth.authorized) {
       return auth.response;
     }

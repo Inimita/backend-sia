@@ -185,7 +185,103 @@ export async function confirmStorage(id: number, input: unknown) {
   return repository.findById(id);
 }
 
+// Tarif standar biaya konversi terhadap biaya bahan baku (dari data historis
+// Ultrajaya): TKL ≈ 20,83% dan BOP ≈ 18,06% dari biaya bahan.
+const TKL_RATE = 5 / 24;
+const BOP_RATE = 13 / 72;
+
+type RelationValue = Record<string, unknown> | Record<string, unknown>[] | null | undefined;
+function relation(value: unknown): Record<string, unknown> | null {
+  const v = value as RelationValue;
+  if (Array.isArray(v)) return v[0] ?? null;
+  return v ?? null;
+}
+function relations(value: unknown): Record<string, unknown>[] {
+  const v = value as RelationValue;
+  if (Array.isArray(v)) return v;
+  return v ? [v] : [];
+}
+
+/**
+ * HPP otomatis: biaya bahan = Σ (kebutuhan BOM per unit × hasil produksi ×
+ * harga standar bahan); TKL dan BOP mengikuti tarif standar di atas.
+ */
+export async function estimateHppCosts(id: number) {
+  const row = await repository.findBomCostLines(id);
+  if (!row) throw new Error("Batch tidak ditemukan");
+  const qty = Number(row.actual_quantity ?? 0);
+  if (!qty || qty <= 0) {
+    throw new Error("Hasil produksi batch harus dicatat sebelum HPP dihitung");
+  }
+
+  const order = relation(row.production_order);
+  const rencana = relation(order?.rencana_produksi);
+  const bom = relation(rencana?.bom);
+  const lines = relations(bom?.detail_bom);
+  if (lines.length === 0) {
+    throw new Error("BOM batch belum memiliki rincian bahan, HPP tidak dapat dihitung otomatis");
+  }
+
+  const bahanIds = lines
+    .map((line) => Number(relation(line.bahan)?.bahan_id))
+    .filter((value) => Number.isFinite(value));
+  const fallbackPrices = await repository.findLatestPurchasePrices(bahanIds);
+
+  const rincian = lines.map((line) => {
+    const bahan = relation(line.bahan) ?? {};
+    const bahanId = Number(bahan.bahan_id);
+    const perUnit = Number(line.jumlah_kebutuhan ?? 0);
+    const standar = Number(bahan.harga_standar ?? 0);
+    const harga = standar > 0 ? standar : (fallbackPrices.get(bahanId) ?? 0);
+    const kebutuhan = perUnit * qty;
+    return {
+      bahan_id: bahanId,
+      kode_bahan: String(bahan.kode_bahan ?? ""),
+      nama_bahan: String(bahan.nama_bahan ?? ""),
+      satuan: String(line.satuan ?? bahan.satuan ?? ""),
+      kebutuhan,
+      harga_satuan: harga,
+      biaya: Math.round(kebutuhan * harga),
+    };
+  });
+
+  const material_cost = rincian.reduce((sum, item) => sum + item.biaya, 0);
+  if (material_cost <= 0) {
+    throw new Error("Harga standar bahan belum diisi, HPP tidak dapat dihitung otomatis");
+  }
+  const labor_cost = Math.round(material_cost * TKL_RATE);
+  const overhead_cost = Math.round(material_cost * BOP_RATE);
+  const total = material_cost + labor_cost + overhead_cost;
+
+  return {
+    id_batch: id,
+    actual_quantity: qty,
+    material_cost,
+    labor_cost,
+    overhead_cost,
+    total_biaya_produksi: total,
+    hpp_per_unit: Math.round(total / qty),
+    rincian_bahan: rincian,
+  };
+}
+
 export async function saveHppCosts(id: number, input: unknown) {
+  // { auto: true } → hitung komponen biaya otomatis dari BOM.
+  if (
+    input &&
+    typeof input === "object" &&
+    (input as Record<string, unknown>).auto === true
+  ) {
+    const estimate = await estimateHppCosts(id);
+    await repository.upsertBiaya({
+      id_batch: id,
+      biaya_bahan_baku: estimate.material_cost,
+      biaya_tkl: estimate.labor_cost,
+      biaya_bop: estimate.overhead_cost,
+    });
+    return repository.findById(id);
+  }
+
   const validated = hppCostsSchema.parse(input);
   const existing = await repository.findById(id);
   if (!existing) throw new Error("Batch tidak ditemukan");
@@ -223,11 +319,22 @@ export async function reviewHpp(
       ? [existing.biaya_produksi]
       : [];
 
-  if (biayaArr.length === 0) {
-    throw new Error("Data biaya produksi belum ada");
+  let biayaRecord = biayaArr[0];
+  if (!biayaRecord) {
+    // HPP otomatis: bila Finance belum mengisi biaya, hitung dari BOM.
+    const estimate = await estimateHppCosts(id);
+    await repository.upsertBiaya({
+      id_batch: id,
+      biaya_bahan_baku: estimate.material_cost,
+      biaya_tkl: estimate.labor_cost,
+      biaya_bop: estimate.overhead_cost,
+    });
+    biayaRecord = {
+      biaya_bahan_baku: estimate.material_cost,
+      biaya_tkl: estimate.labor_cost,
+      biaya_bop: estimate.overhead_cost,
+    };
   }
-
-  const biayaRecord = biayaArr[0];
 
   const total =
     (biayaRecord.biaya_bahan_baku ?? 0) +

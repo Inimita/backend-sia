@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { ZodError } from "zod";
 
-import { requireAuthorization } from "@/lib/auth/authorize";
+import { requireAuthorization, requireCycleJournalRead } from "@/lib/auth/authorize";
 import { writeAuditTrail } from "@/modules/siklus-pengeluaran/audit-trail/audit-trail.writer";
 import {
   createJurnalProduksiSchema,
@@ -18,7 +18,7 @@ type RouteContext = {
 
 export async function GET(_request: Request, context: RouteContext) {
   try {
-    const auth = await requireAuthorization("produksi", "journals:read");
+    const auth = await requireCycleJournalRead("produksi");
     if (!auth.authorized) return auth.response;
 
     const { id } = await context.params;
