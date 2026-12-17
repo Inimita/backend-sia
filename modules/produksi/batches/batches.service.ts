@@ -85,7 +85,9 @@ export async function processQc(
     validated.action === "rilis" &&
     existing.status_mutu === "Dirilis QC"
   ) {
-    const journal = await createBatchCompletionJournal(existing, actorId);
+    const journal = hasApprovedHpp(existing)
+      ? await createBatchCompletionJournal(existing, actorId)
+      : null;
     return {
       ...(await repository.findById(id)),
       jurnal_otomatis: journal,
@@ -110,27 +112,22 @@ export async function processQc(
   }
 
   // LANGKAH 2A: Rilis batch oleh QC.
+  // Rilis QC tidak menunggu HPP: di UI, HPP dihitung setelah batch dirilis.
+  // Jurnal penyelesaian dibuat sekarang bila HPP sudah disahkan, atau nanti
+  // otomatis saat HPP disahkan (lihat reviewHpp).
   if (validated.action === "rilis") {
-    const hpp = firstRelation(existing.perhitungan_hpp);
-    const totalCost = Number(hpp?.total_biaya_produksi);
-    if (!Number.isFinite(totalCost) || totalCost <= 0) {
-      throw new Error(
-        "HPP batch harus disahkan sebelum jurnal penyelesaian dapat dibuat.",
-      );
-    }
-    await assertProductionJournalMappingConfigured(
-      "PRODUKSI_PENYELESAIAN",
-    );
-
     await repository.update(id, {
       status_mutu: "Dirilis QC",
     });
 
     await repository.updateQcStatus(id, "Dirilis QC");
 
-    const journal = await createBatchCompletionJournal(existing, actorId);
+    const released = await repository.findById(id);
+    const journal = hasApprovedHpp(released)
+      ? await createBatchCompletionJournal(released, actorId)
+      : null;
     return {
-      ...(await repository.findById(id)),
+      ...released,
       jurnal_otomatis: journal,
     };
   }
@@ -400,6 +397,21 @@ export async function reviewHpp(
     );
   }
 
+  // Batch yang sudah dirilis QC sebelum HPP disahkan: buat jurnal penyelesaian sekarang.
+  if (existing.status_mutu === "Dirilis QC") {
+    await assertProductionJournalMappingConfigured("PRODUKSI_PENYELESAIAN");
+    journals.push(
+      await createAutomaticDraftJurnalProduksi({
+        tanggal_jurnal: new Date().toISOString().slice(0, 10),
+        deskripsi: `Penyelesaian produk jadi batch ${String(existing.kode_batch ?? "")}`,
+        jenis_sumber: "PRODUKSI_PENYELESAIAN",
+        sumber_id: id,
+        nominal: total,
+        actor_id: actorId,
+      }),
+    );
+  }
+
   const otorisasi = await repository.createOtorisasi({
     id_hpp: hpp.id_hpp,
     jenis_transaksi: "HPP Batch",
@@ -423,6 +435,12 @@ function firstRelation(value: unknown): Record<string, unknown> | null {
   return record && typeof record === "object"
     ? (record as Record<string, unknown>)
     : null;
+}
+
+function hasApprovedHpp(batch: Record<string, unknown> | null | undefined) {
+  const hpp = firstRelation(batch?.perhitungan_hpp);
+  const totalCost = Number(hpp?.total_biaya_produksi);
+  return Number.isFinite(totalCost) && totalCost > 0;
 }
 
 async function createBatchCompletionJournal(
