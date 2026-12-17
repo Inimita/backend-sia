@@ -341,18 +341,31 @@ export async function requireFinanceStaff(): Promise<FinanceGuardResult> {
   return result;
 }
 
-// Laporan pajak dapat dilihat seluruh Finance Staff,
-// atau user lain yang diberi duty perpajakan `tax:read`.
+// "Finance" = seluruh Finance Staff + Manager Finance. Manager Finance
+// dikenali dari penugasan perpajakan `tax:read` (pajak hanya milik Keuangan).
+async function isFinanceUser(result: {
+  authUserId: string;
+  kode_role: string;
+}): Promise<boolean> {
+  if (result.kode_role === FINANCE_STAFF_ROLE) return true;
+  const duty = await authorizeDuty(result.authUserId, "perpajakan", "tax:read");
+  return duty.allowed;
+}
+
+// Laporan & jurnal seluruh siklus dapat dibaca semua Finance (staf & manager).
+export async function requireFinanceAccess(): Promise<FinanceGuardResult> {
+  const result = await resolveActiveUserWithRole();
+  if (!result.authorized) return result;
+  if (await isFinanceUser(result)) return result;
+  return forbidden("Laporan dan jurnal hanya dapat dilihat oleh Finance.");
+}
+
+// Laporan pajak hanya untuk Finance (Finance Staff dan Manager Finance).
 export async function requireTaxReportAccess(): Promise<FinanceGuardResult> {
   const result = await resolveActiveUserWithRole();
   if (!result.authorized) return result;
-
-  if (result.kode_role === FINANCE_STAFF_ROLE) return result;
-
-  const duty = await authorizeDuty(result.authUserId, "perpajakan", "tax:read");
-  if (duty.allowed) return result;
-
-  return forbidden("Laporan pajak hanya dapat dilihat oleh Finance Staff.");
+  if (await isFinanceUser(result)) return result;
+  return forbidden("Laporan pajak hanya dapat dilihat oleh Finance.");
 }
 
 // ACC + bayar pajak: wajib memiliki duty perpajakan `tax:approve` dan `tax:pay`.
@@ -377,4 +390,37 @@ export async function requireCycleFinanceStaff(
   if (!staff.authorized) return staff;
 
   return cycle;
+}
+// Baca jurnal siklus: anggota siklus dengan duty journals:read, atau seluruh
+// Finance (staf & manager) yang boleh melihat semua laporan dan jurnal.
+export async function requireCycleJournalRead(
+  siklus: Cycle
+): Promise<AuthorizationGuardResult | FinanceGuardResult> {
+  const cycle = await requireAuthorization(siklus, "journals:read");
+  if (cycle.authorized) return cycle;
+  const finance = await requireFinanceAccess();
+  if (finance.authorized) return finance;
+  return cycle;
+}
+
+// Lolos bila pengguna memegang salah satu duty siklus yang disebut.
+// allowFinance: seluruh Finance (staf & manager) juga boleh (baca laporan).
+export async function requireAnyAuthorization(
+  siklus: Cycle,
+  kodeDuties: readonly string[],
+  options: { allowFinance?: boolean } = {}
+): Promise<AuthorizationGuardResult | FinanceGuardResult> {
+  let first: AuthorizationGuardResult | null = null;
+  for (const kodeDuty of kodeDuties) {
+    const result = await requireAuthorization(siklus, kodeDuty);
+    if (result.authorized) return result;
+    first ??= result;
+    // Belum login: tidak perlu memeriksa duty lain.
+    if (result.response.status === 401) return result;
+  }
+  if (options.allowFinance) {
+    const finance = await requireFinanceAccess();
+    if (finance.authorized) return finance;
+  }
+  return first!;
 }

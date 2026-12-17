@@ -46,6 +46,8 @@ export interface CreateOrderInput {
 }
 
 export interface UpdateOrderInput {
+  mps_code?: string;
+  production_line?: string;
   tanggal_order?: string | null;
   target_quantity?: number | null;
   actual_quantity?: number | null;

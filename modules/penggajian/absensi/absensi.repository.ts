@@ -244,7 +244,7 @@ export async function findAbsensiPeriode(idKaryawan: number, start: string, end:
 export async function findLemburPeriode(idKaryawan: number, start: string, end: string) {
   const { data, error } = await supabaseAdmin
     .from(TABLE_LEMBUR)
-    .select("id_lembur, status_persetujuan")
+    .select("id_lembur, status_persetujuan, durasi_jam")
     .eq("id_karyawan", idKaryawan)
     .gte("tanggal", start)
     .lte("tanggal", end);
@@ -300,4 +300,16 @@ export async function setStatusLemburByIds(ids: number[], status: StatusPersetuj
     .update({ status_persetujuan: status })
     .in("id_lembur", ids);
   if (error) throw error;
+}
+
+/** Karyawan aktif (belum keluar) untuk pengisian absensi otomatis. */
+export async function findKaryawanAktif() {
+  const { data, error } = await supabaseAdmin
+    .from("karyawan")
+    .select("id_karyawan, nama_karyawan, tanggal_masuk, tanggal_keluar")
+    .is("tanggal_keluar", null)
+    .order("id_karyawan", { ascending: true });
+
+  if (error) throw error;
+  return data ?? [];
 }

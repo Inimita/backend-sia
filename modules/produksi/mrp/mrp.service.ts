@@ -76,7 +76,8 @@ export async function getMrpSummary(): Promise<MrpItem[]> {
       } else {
         grouped.set(bahanId, {
           id_bahan: bahanId,
-          code: bahanId,
+          // Kode MRP = kode master bahan (mis. RM-001), cadangan ke ID.
+          code: String(bahan.kode_bahan ?? bahanId),
           nama_bahan: String(bahan.nama_bahan ?? ""),
           satuan: bahan.satuan ? String(bahan.satuan) : null,
           stok_tersedia: toNumber(bahan.stok_saat_ini),

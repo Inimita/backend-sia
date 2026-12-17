@@ -20,7 +20,9 @@ export async function createOrder(input: unknown) {
 
   return repository.create({
     ...validated,
-    mps_code: generateMpsCode(rencana.periode, validated.id_order),
+    mps_code:
+      validated.mps_code ??
+      generateMpsCode(rencana.periode, validated.id_order),
   });
 }
 

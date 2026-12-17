@@ -322,3 +322,51 @@ export async function createOtorisasi(input: {
 }
 
 
+
+/**
+ * Bahan per unit produk (BOM) untuk batch, beserta harga standar bahan.
+ * Dipakai untuk menghitung HPP otomatis.
+ */
+export async function findBomCostLines(idBatch: number) {
+  const { data, error } = await supabaseAdmin
+    .from(TABLE)
+    .select(`
+      id_batch,
+      actual_quantity,
+      production_order(
+        rencana_produksi(
+          id_bom,
+          bom(
+            detail_bom(
+              jumlah_kebutuhan,
+              satuan,
+              bahan(bahan_id, kode_bahan, nama_bahan, satuan, harga_standar)
+            )
+          )
+        )
+      )
+    `)
+    .eq("id_batch", idBatch)
+    .maybeSingle();
+
+  if (error) throw error;
+  return data;
+}
+
+/** Harga beli terakhir per bahan dari PO (cadangan bila harga standar kosong). */
+export async function findLatestPurchasePrices(bahanIds: number[]) {
+  if (bahanIds.length === 0) return new Map<number, number>();
+  const { data, error } = await supabaseAdmin
+    .from("detail_po")
+    .select("bahan_id, harga_satuan, detail_po_id")
+    .in("bahan_id", bahanIds)
+    .order("detail_po_id", { ascending: false });
+
+  if (error) throw error;
+  const prices = new Map<number, number>();
+  for (const row of data ?? []) {
+    const id = Number(row.bahan_id);
+    if (!prices.has(id)) prices.set(id, Number(row.harga_satuan ?? 0));
+  }
+  return prices;
+}
