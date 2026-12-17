@@ -1,11 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ZodError } from "zod";
+import { requireAuthorization } from "@/lib/auth/authorize";
 import * as absensiService from "@/modules/penggajian/absensi/absensi.service";
 
 export async function PATCH(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
+  const auth = await requireAuthorization("penggajian", "attendance:write");
+  if (!auth.authorized) {
+    return auth.response;
+  }
+
   try {
     const { id } = await context.params;
     const lemburId = Number(id);

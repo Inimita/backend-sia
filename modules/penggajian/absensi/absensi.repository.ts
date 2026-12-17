@@ -228,3 +228,76 @@ export async function updateStatusLembur(
   if (error) throw error;
   return data;
 }
+// ── REKAP BULANAN ────────────────────────────────────────
+
+export async function findAbsensiPeriode(idKaryawan: number, start: string, end: string) {
+  const { data, error } = await supabaseAdmin
+    .from(TABLE_ABSENSI)
+    .select("id_absensi, id_lembur, status_verifikasi")
+    .eq("id_karyawan", idKaryawan)
+    .gte("tanggal", start)
+    .lte("tanggal", end);
+  if (error) throw error;
+  return data ?? [];
+}
+
+export async function findLemburPeriode(idKaryawan: number, start: string, end: string) {
+  const { data, error } = await supabaseAdmin
+    .from(TABLE_LEMBUR)
+    .select("id_lembur, status_persetujuan")
+    .eq("id_karyawan", idKaryawan)
+    .gte("tanggal", start)
+    .lte("tanggal", end);
+  if (error) throw error;
+  return data ?? [];
+}
+
+export async function deleteAbsensiByIds(ids: number[]) {
+  if (ids.length === 0) return;
+  const { error } = await supabaseAdmin.from(TABLE_ABSENSI).delete().in("id_absensi", ids);
+  if (error) throw error;
+}
+
+export async function deleteLemburByIds(ids: number[]) {
+  if (ids.length === 0) return;
+  const { error } = await supabaseAdmin.from(TABLE_LEMBUR).delete().in("id_lembur", ids);
+  if (error) throw error;
+}
+
+export async function insertAbsensiBulk(
+  rows: Array<{
+    id_karyawan: number;
+    id_lembur: number | null;
+    tanggal: string;
+    shift_kerja: string;
+    jam_masuk: string;
+    jam_keluar: string;
+    status_kehadiran: string;
+    menit_terlambat: number;
+  }>
+) {
+  const { data, error } = await supabaseAdmin
+    .from(TABLE_ABSENSI)
+    .insert(rows.map((row) => ({ ...row, status_verifikasi: "Belum Diverifikasi" })))
+    .select("id_absensi");
+  if (error) throw error;
+  return data ?? [];
+}
+
+export async function setVerifikasiAbsensiByIds(ids: number[], status: StatusVerifikasiAbsensi) {
+  if (ids.length === 0) return;
+  const { error } = await supabaseAdmin
+    .from(TABLE_ABSENSI)
+    .update({ status_verifikasi: status })
+    .in("id_absensi", ids);
+  if (error) throw error;
+}
+
+export async function setStatusLemburByIds(ids: number[], status: StatusPersetujuan) {
+  if (ids.length === 0) return;
+  const { error } = await supabaseAdmin
+    .from(TABLE_LEMBUR)
+    .update({ status_persetujuan: status })
+    .in("id_lembur", ids);
+  if (error) throw error;
+}

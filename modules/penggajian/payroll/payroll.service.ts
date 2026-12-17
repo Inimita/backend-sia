@@ -7,6 +7,7 @@ import {
   tunjanganItemSchema,
   potonganItemSchema,
   payPenggajianSchema,
+  approvePenggajianSchema,
 } from "./payroll.schema";
 import type { PayrollStatus } from "./payroll.types";
 import {
@@ -693,7 +694,15 @@ export async function addPotongan(idPenggajian: number, input: unknown) {
 
 // ── WORKFLOW ACTIONS ──────────────────────────────────────
 
-export async function approveFinance(id: number) {
+// Manajer penggajian menyetujui draft gaji sekaligus memposting jurnal akrual
+// (Beban Gaji / Utang Gaji, Utang PPh 21, Utang BPJS) ke Jurnal Umum & Buku Besar.
+// Status berubah menjadi Approved_Finance (= "Menunggu Pencairan").
+export async function approveFinance(
+  id: number,
+  actorId: number,
+  input: unknown = {}
+) {
+  const validated = approvePenggajianSchema.parse(input ?? {});
   const existing = await repository.findById(id);
 
   if (!existing) throw new Error("Data penggajian tidak ditemukan");
@@ -702,9 +711,25 @@ export async function approveFinance(id: number) {
     throw new Error("Penggajian tidak dalam status Draft_HRD");
   }
 
-  await repository.update(id, { status: "Approved_Finance" });
+  const tglJurnal =
+    validated.tgl_jurnal ?? periodEndDate(existing.bulan_periode, existing.tahun_periode);
+
+  await repository.approveAndPostAccrual({
+    id_penggajian: id,
+    actor_id: actorId,
+    tgl_jurnal: tglJurnal,
+    akun_beban_gaji_id: validated.akun_beban_gaji_id,
+    akun_utang_gaji_id: validated.akun_utang_gaji_id,
+    akun_utang_pph21_id: validated.akun_utang_pph21_id,
+    akun_utang_potongan_id: validated.akun_utang_potongan_id,
+  });
 
   return repository.findById(id);
+}
+
+function periodEndDate(bulan: number, tahun: number) {
+  const last = new Date(Date.UTC(tahun, bulan, 0)).getUTCDate();
+  return `${tahun}-${String(bulan).padStart(2, "0")}-${String(last).padStart(2, "0")}`;
 }
 
 export async function returnToDraft(id: number) {
@@ -723,67 +748,27 @@ export async function returnToDraft(id: number) {
   return repository.findById(id);
 }
 
-export async function payPayroll(id: number, input: unknown) {
-  const validated = payPenggajianSchema.parse(input);
+// Finance mencairkan gaji yang sudah disetujui manajer: status Paid_Bank,
+// slip gaji terbit, dan jurnal pembayaran (Utang Gaji / Kas) diposting ke buku besar.
+export async function payPayroll(id: number, input: unknown, actorId: number) {
+  const validated = payPenggajianSchema.parse(input ?? {});
   const existing = await repository.findById(id);
 
   if (!existing) throw new Error("Data penggajian tidak ditemukan");
 
   if (existing.status !== "Approved_Finance") {
-    throw new Error("Penggajian harus disetujui Finance terlebih dahulu");
+    throw new Error("Penggajian harus disetujui manajer penggajian terlebih dahulu");
   }
 
   const tglBayar =
     validated.tgl_bayar ?? new Date().toISOString().split("T")[0];
 
-  const gajiBersih = Number(existing.gaji_bersih ?? 0);
-
-  // 1. Update status menjadi Paid_Bank
-  await repository.update(id, {
-    status: "Paid_Bank",
+  await repository.payAndPostDisbursement({
+    id_penggajian: id,
+    actor_id: actorId,
     tgl_bayar: tglBayar,
-  });
-
-  // 2. Terbitkan Slip Gaji
-  const noSlip = `SLIP-${existing.tahun_periode}${String(
-    existing.bulan_periode
-  ).padStart(2, "0")}-${String(id).padStart(4, "0")}`;
-
-  await repository.upsertSlipGaji({
-    id_penggajian: id,
-    no_slip: noSlip,
-    tgl_terbit: tglBayar,
-  });
-
-  // 3. Catat Jurnal Penggajian
-  const jurnalEntries = await repository.createJurnalEntries([
-    {
-      id_penggajian: id,
-      akun_id: validated.akun_beban_gaji_id,
-      tgl_jurnal: tglBayar,
-      debit: gajiBersih,
-      kredit: 0,
-      status_posting: "Posted",
-    },
-    {
-      id_penggajian: id,
-      akun_id: validated.akun_kas_bank_id,
-      tgl_jurnal: tglBayar,
-      debit: 0,
-      kredit: gajiBersih,
-      status_posting: "Posted",
-    },
-  ]);
-
-  // 4. Catat ke Laporan Penggajian
-  await repository.createLaporanPenggajian({
-    id_jurnal: jurnalEntries[0]?.id_jurnal ?? null,
-    id_penggajian: id,
-    id_karyawan: existing.id_karyawan,
-    jenis_laporan: "Pembayaran Gaji",
-    laporan_deskripsi: `Pembayaran gaji periode ${existing.bulan_periode}/${existing.tahun_periode} (${noSlip})`,
-    bulan_periode: existing.bulan_periode,
-    tahun_periode: existing.tahun_periode,
+    akun_utang_gaji_id: validated.akun_utang_gaji_id,
+    akun_kas_bank_id: validated.akun_kas_bank_id,
   });
 
   return repository.findById(id);

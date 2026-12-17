@@ -15,7 +15,7 @@ export async function GET() {
 
   const { data, error } = await supabaseAdmin
     .from("karyawan")
-    .select("*")
+    .select("*, departemen(id_departemen, nama_departemen)")
     .order("id_karyawan", { ascending: true });
 
   if (error) {
@@ -59,6 +59,7 @@ export async function POST(request: NextRequest) {
       tarif_transport_harian,
       no_rekening,
       no_bpjs,
+      id_departemen,
     } = body;
 
     // Validasi sederhana
@@ -83,6 +84,7 @@ export async function POST(request: NextRequest) {
         tarif_transport_harian,
         no_rekening,
         no_bpjs,
+        id_departemen: id_departemen ?? null,
       })
       .select()
       .single();

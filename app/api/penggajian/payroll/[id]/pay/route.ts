@@ -19,8 +19,12 @@ export async function PATCH(
       return NextResponse.json({ error: "ID penggajian tidak valid" }, { status: 400 });
     }
 
-    const body = await req.json();
-    const data = await payrollService.payPayroll(payrollId, body);
+    const body = await req.json().catch(() => ({}));
+    const data = await payrollService.payPayroll(
+      payrollId,
+      body,
+      auth.context.id_user
+    );
     return NextResponse.json({ data }, { status: 200 });
   } catch (err: any) {
     if (err instanceof ZodError) {

@@ -89,6 +89,7 @@ export async function PATCH(
       "tarif_transport_harian",
       "no_rekening",
       "no_bpjs",
+      "id_departemen",
     ];
 
     const updateData = Object.fromEntries(

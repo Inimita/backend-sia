@@ -39,3 +39,22 @@ export const createLemburSchema = z.object({
   jam_selesai: z.string().nullable().optional(),
   durasi_jam: z.number().nonnegative().default(0),
 });
+// Rekap absensi & lembur bulanan yang diinput staf SDM dari aplikasi
+// (contoh: 176 jam kerja, 14 jam lembur dalam satu periode).
+export const rekapAbsensiSchema = z.object({
+  id_karyawan: z.number().int().positive(),
+  bulan: z.number().int().min(1).max(12),
+  tahun: z.number().int().min(2000).max(2100),
+  jam_kerja: z.number().positive("Jam kerja harus lebih dari 0").max(300),
+  jam_lembur: z.number().nonnegative().max(120).default(0),
+  jam_per_hari: z.number().positive().max(12).default(8),
+  shift_kerja: z.string().min(1).default("Pagi"),
+  jenis_hari_lembur: z.string().min(1).default("Hari Kerja"),
+});
+
+export const verifyRekapSchema = z.object({
+  id_karyawan: z.number().int().positive(),
+  bulan: z.number().int().min(1).max(12),
+  tahun: z.number().int().min(2000).max(2100),
+  status_verifikasi: z.enum(["Terverifikasi", "Ditolak"]),
+});
