@@ -352,11 +352,31 @@ async function isFinanceUser(result: {
   return duty.allowed;
 }
 
-// Laporan & jurnal seluruh siklus dapat dibaca semua Finance (staf & manager).
+const KEUANGAN_DEPARTEMEN = "Keuangan";
+
+// Pegawai departemen Keuangan (mis. manager tiap siklus keuangan) termasuk Finance
+// untuk keperluan MELIHAT laporan & jurnal. Posting tetap dibatasi per siklus.
+export async function isKeuanganEmployee(idUser: number): Promise<boolean> {
+  const { data, error } = await supabaseAdmin
+    .from("karyawan")
+    .select("departemen(nama_departemen)")
+    .eq("id_user", idUser)
+    .is("tanggal_keluar", null)
+    .maybeSingle();
+  if (error) throw error;
+  const dept = (data as { departemen?: { nama_departemen?: string } | { nama_departemen?: string }[] | null } | null)
+    ?.departemen;
+  const nama = Array.isArray(dept) ? dept[0]?.nama_departemen : dept?.nama_departemen;
+  return nama === KEUANGAN_DEPARTEMEN;
+}
+
+// Laporan & jurnal seluruh siklus dapat dibaca semua Finance: Finance Staff,
+// Manager Finance (pajak), dan seluruh pegawai departemen Keuangan.
 export async function requireFinanceAccess(): Promise<FinanceGuardResult> {
   const result = await resolveActiveUserWithRole();
   if (!result.authorized) return result;
   if (await isFinanceUser(result)) return result;
+  if (await isKeuanganEmployee(result.id_user)) return result;
   return forbidden("Laporan dan jurnal hanya dapat dilihat oleh Finance.");
 }
 

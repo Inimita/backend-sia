@@ -2,6 +2,7 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { supabaseAdmin } from "@/lib/supabase/admin";
+import { isKeuanganEmployee } from "@/lib/auth/authorize";
 
 type DutyRelation = {
   kode_duty: string;
@@ -145,6 +146,8 @@ export async function GET() {
         role: role.kode_role,
         active: user.is_active,
         assignments: mappedAssignments,
+        // Pegawai departemen Keuangan boleh melihat laporan & jurnal semua siklus.
+        finance_reader: await isKeuanganEmployee(user.id_user),
       },
     });
   } catch (error) {
