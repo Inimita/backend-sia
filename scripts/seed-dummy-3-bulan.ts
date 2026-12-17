@@ -1,6 +1,15 @@
 /**
  * Data dummy 3 bulan ke belakang (September–November 2026) untuk siklus
- * Pendapatan, Pengeluaran, dan Penggajian.
+ * Pendapatan, Pengeluaran, dan Penggajian, mengikuti pola studi kasus
+ * "Stukas 3B UltraOps" (PT Ultra Pangan Sejahtera):
+ * - Penjualan UHT Cokelat 250 ml Rp50.000/karton, HPP Rp35.000/karton,
+ *   ±900 karton per bulan (sesuai satu batch 1.000 karton).
+ * - Satu pembelian bahan baku Rp20.000.000 (sebelum pajak) per bulan:
+ *   RFQ & PO tgl 4, barang diterima & lolos QC tgl 6, faktur tgl 7, lunas tgl 21.
+ * - Gaji dua operator produksi (Rp1.500.000 x 2, dibebankan ke Biaya TKL)
+ *   dan satu staf administrasi (Rp2.000.000, beban gaji periode),
+ *   tanpa lembur dan potongan. Total bruto Rp5.000.000 per bulan.
+ * Kasus Desember sendiri sengaja tidak diisi agar bisa diperagakan lewat UI.
  *
  * Semua dokumen dibuat lewat service/RPC aplikasi yang sama dengan UI, jadi
  * jurnal, buku besar, AR ledger, buku pembantu, slip gaji, dan PPh 21 ikut
@@ -10,8 +19,8 @@
  * - Pendapatan : nomor SO/DO/Invoice/Kuitansi memuat "DMY"; customer CUST-DMY-xx.
  * - Pengeluaran: nomor FPBB/RFQ/PO/GR/Faktur/Pembayaran memuat "DMY";
  *                pemasok PMS-DMY-xx.
- * - Penggajian : evaluasi kinerja berketerangan "[DUMMY]"; penggajian yang
- *                memakai evaluasi itu beserta absensi/lembur periodenya.
+ * - Penggajian : karyawan dummy (lihat DUMMY_KARYAWAN), evaluasi kinerja
+ *                berketerangan "[DUMMY]", penggajian & absensi mereka.
  *
  * Jalankan dari folder backend-sia:
  *   node --env-file=.env.local node_modules/tsx/dist/cli.mjs --tsconfig tsconfig.json scripts/seed-dummy-3-bulan.ts
@@ -25,6 +34,7 @@ import * as salesOrders from "@/src/server/revenue/modules/sales-orders/sales-or
 import * as deliveryOrders from "@/src/server/revenue/modules/delivery-orders/delivery-orders.service.js";
 import * as invoices from "@/src/server/revenue/modules/invoices/invoices.service.js";
 import * as cashReceipts from "@/src/server/revenue/modules/cash-receipts/cash-receipts.service.js";
+import { getRevenueProductById } from "@/src/server/revenue/core-bridge/inventory.bridge.js";
 import {
   createAutoJurnalForPembayaran,
   createAutoJurnalForUtang,
@@ -153,19 +163,41 @@ type SoPlan = {
   dibayar: "LUNAS" | "SEBAGIAN" | "BELUM";
 };
 
-// 4 Sales Order per bulan. November sengaja menyisakan piutang berjalan.
+// Produk studi kasus: UHT Cokelat 250 ml (katalog pendapatan productId 2).
+const PRODUK_STUKAS = 2;
+const HARGA_JUAL_STUKAS_MINOR = 5000000; // Rp50.000/karton
+const HPP_STUKAS_MINOR = 3500000; // Rp35.000/karton
+
+/**
+ * Harga & HPP UHT Cokelat di katalog pendapatan berbeda dengan studi kasus.
+ * Skrip hanya menyesuaikan katalog di memori proses skrip ini (stub inventory),
+ * tanpa mengubah modul pendapatan. Stok dibuat cukup karena barang jadi
+ * dianggap berasal dari batch produksi bulanan 1.000 karton.
+ */
+function terapkanKatalogStukas() {
+  getRevenueProductById(PRODUK_STUKAS); // inisialisasi store stub
+  const store = (globalThis as unknown as {
+    __revenueInventoryStubStore?: Map<string, Record<string, number>>;
+  }).__revenueInventoryStubStore;
+  const record = store?.get(String(PRODUK_STUKAS));
+  if (!record) throw new Error("Produk UHT Cokelat 250 ml tidak ada di katalog pendapatan");
+  record.sellingPriceMinor = HARGA_JUAL_STUKAS_MINOR;
+  record.unitCostMinor = HPP_STUKAS_MINOR;
+  record.qtyOnHand = 100000;
+  record.qtyReserved = 0;
+  record.qtyHeld = 0;
+}
+
+// 900 karton per bulan dari satu batch 1.000 karton: 2 penjualan kredit + 1 tunai.
+// November sengaja menyisakan satu piutang yang belum jatuh tempo.
 function soPlans(bulan: number): SoPlan[] {
-  // Kuantitas disesuaikan dengan stok katalog inventori (3 bulan × 4 SO).
-  const unpaid: SoPlan["dibayar"] = bulan === 11 ? "BELUM" : "LUNAS";
   return [
     { hari: 3, customer: 0, metode: "KREDIT", dibayar: "LUNAS",
-      items: [{ productId: 1, quantity: 50 + bulan }, { productId: 2, quantity: 30 }] },
-    { hari: 9, customer: 3, metode: "KREDIT", dibayar: bulan === 11 ? "SEBAGIAN" : "LUNAS",
-      items: [{ productId: 3, quantity: 40 }, { productId: 4, quantity: 50 + bulan }] },
-    { hari: 15, customer: 4, metode: "TUNAI", dibayar: "LUNAS",
-      items: [{ productId: 2, quantity: 20 + bulan }, { productId: 4, quantity: 25 }] },
-    { hari: 22, customer: 5, metode: "KREDIT", dibayar: unpaid,
-      items: [{ productId: 1, quantity: 60 }, { productId: 3, quantity: 30 + bulan }] },
+      items: [{ productId: PRODUK_STUKAS, quantity: 500 }] },
+    { hari: 10, customer: 3, metode: "KREDIT", dibayar: bulan === 11 ? "BELUM" : "LUNAS",
+      items: [{ productId: PRODUK_STUKAS, quantity: 300 }] },
+    { hari: 17, customer: 4, metode: "TUNAI", dibayar: "LUNAS",
+      items: [{ productId: PRODUK_STUKAS, quantity: 100 }] },
   ];
 }
 
@@ -198,6 +230,7 @@ async function seedPendapatan() {
   const customers = [...base, ...(await ensureDummyCustomers())];
   if (customers.length < 6) throw new Error("Customer CUST-0001..0003 belum lengkap");
 
+  terapkanKatalogStukas();
   const sales = revenueActor(USERS.julian);
   const approver = revenueActor(USERS.kalea);
   const warehouse = revenueActor(USERS.segaraalam);
@@ -305,7 +338,7 @@ async function seedPendapatan() {
         ) as { total_amount: number; due_date: string };
         const totalMinor = Math.round(Number(invRow.total_amount) * 100);
         const amountMinor = plan.dibayar === "LUNAS" ? totalMinor : Math.round(totalMinor * 0.4);
-        const receiptDate = plan.dibayar === "LUNAS" ? addDays(invoiceDate, 12) : addDays(invoiceDate, 7);
+        const receiptDate = addDays(invoiceDate, 7);
         await cashReceipts.createCashReceipt(
           {
             customerId: customers[plan.customer],
@@ -331,14 +364,14 @@ async function seedPendapatan() {
 // ─────────────────────────────────────────────────────────────
 
 const DUMMY_PEMASOK = [
-  { kode_pemasok: "PMS-DMY-01", nama_pemasok: "KUD Sarwa Mukti (Susu Segar)", jenis_pemasok: "Bahan Baku",
+  { kode_pemasok: "PMS-DMY-01", nama_pemasok: "PT Sumber Susu Nusantara", jenis_pemasok: "Bahan Baku",
     alamat: "Cisarua, Bandung Barat", nomor_pajak: "02.345.678.9-421.000", termin_pembayaran: "30 Hari",
     skor_kualitas: 92, skor_pengiriman: 90 },
-  { kode_pemasok: "PMS-DMY-02", nama_pemasok: "PT Agro Kakao Lestari", jenis_pemasok: "Bahan Baku",
-    alamat: "Makassar, Sulawesi Selatan", nomor_pajak: "03.456.789.0-801.000", termin_pembayaran: "30 Hari",
+  { kode_pemasok: "PMS-DMY-02", nama_pemasok: "CV Mitra Bahan Pangan", jenis_pemasok: "Bahan Baku",
+    alamat: "Cimahi, Jawa Barat", nomor_pajak: "03.456.789.0-421.000", termin_pembayaran: "30 Hari",
     skor_kualitas: 88, skor_pengiriman: 86 },
-  { kode_pemasok: "PMS-DMY-03", nama_pemasok: "PT Kemasan Aseptik Indonesia", jenis_pemasok: "Kemasan",
-    alamat: "Cikarang, Bekasi", nomor_pajak: "01.567.890.1-431.000", termin_pembayaran: "45 Hari",
+  { kode_pemasok: "PMS-DMY-03", nama_pemasok: "PT Agro Kakao Lestari", jenis_pemasok: "Bahan Baku",
+    alamat: "Makassar, Sulawesi Selatan", nomor_pajak: "01.567.890.1-801.000", termin_pembayaran: "30 Hari",
     skor_kualitas: 90, skor_pengiriman: 93 },
 ] as const;
 
@@ -349,17 +382,16 @@ type PoPlan = {
   bayar: "LUNAS" | "SEBAGIAN" | "BELUM";
 };
 
+// Satu PO per bulan untuk kekurangan bahan UHT Cokelat, total Rp20.000.000:
+// susu segar 6.000 L (Rp9.000.000), susu bubuk 500 kg (Rp3.000.000),
+// kakao 250 kg (Rp4.100.000), karton aseptik 16.250 pcs (Rp3.900.000).
 function poPlans(bulan: number): PoPlan[] {
   return [
-    { hari: 2, pemasok: 0, bayar: bulan === 11 ? "SEBAGIAN" : "LUNAS",
-      items: [{ bahan_id: 1, jumlah: 20000 + bulan * 500, harga: 1500, satuan: "L" },
-              { bahan_id: 2, jumlah: 1500, harga: 6000, satuan: "kg" }] },
-    { hari: 10, pemasok: 1, bayar: "LUNAS",
-      items: [{ bahan_id: 3, jumlah: 900, harga: 16400, satuan: "kg" },
-              { bahan_id: 4, jumlah: 700, harga: 16800, satuan: "kg" }] },
-    { hari: 18, pemasok: 2, bayar: bulan === 11 ? "BELUM" : "LUNAS",
-      items: [{ bahan_id: 6, jumlah: 60000, harga: 240, satuan: "pcs" },
-              { bahan_id: 5, jumlah: 500, harga: 19200, satuan: "kg" }] },
+    { hari: 3, pemasok: (bulan - 9) % DUMMY_PEMASOK.length, bayar: "LUNAS",
+      items: [{ bahan_id: 1, jumlah: 6000, harga: 1500, satuan: "L" },
+              { bahan_id: 2, jumlah: 500, harga: 6000, satuan: "kg" },
+              { bahan_id: 3, jumlah: 250, harga: 16400, satuan: "kg" },
+              { bahan_id: 6, jumlah: 16250, harga: 240, satuan: "pcs" }] },
   ];
 }
 
@@ -452,11 +484,11 @@ async function seedPengeluaran() {
       }), "penawaran");
 
       // 3. PO disetujui manajer
-      const tglPo = addDays(tglRfq, 2);
+      const tglPo = tglRfq;
       const termin = DUMMY_PEMASOK[plan.pemasok].termin_pembayaran;
       const po = await insertOne<{ po_id: number }>("pesanan_pembelian", {
         no_po: `PO-${urut}`, permintaan_id: fpbb.permintaan_id, rfq_id: rfq.rfq_id, pemasok_id: pemasokId,
-        dibuat_oleh: USERS.udin.id, tanggal_po: tglPo, tanggal_pengiriman: addDays(tglPo, 4),
+        dibuat_oleh: USERS.udin.id, tanggal_po: tglPo, tanggal_pengiriman: addDays(tglPo, 2),
         alamat_pengiriman: "Gudang Bahan Baku Padalarang", termin_pembayaran: termin,
         subtotal, jumlah_pajak: 0, jumlah_total: subtotal, status_persetujuan: "Disetujui",
         tanggal_dikirim: tglPo,
@@ -467,7 +499,7 @@ async function seedPengeluaran() {
       }))), "detail PO");
 
       // 4. Penerimaan barang lolos QC
-      const tglGr = addDays(tglPo, 4);
+      const tglGr = addDays(tglPo, 2);
       const gr = await insertOne<{ penerimaan_id: number }>("penerimaan_barang", {
         no_penerimaan: `GR-${urut}`, po_id: po.po_id, tanggal_penerimaan: tglGr,
         diterima_oleh: USERS.segaraalam.id, status_qc: "Lolos", qc_oleh: USERS.rafael.id,
@@ -481,7 +513,7 @@ async function seedPengeluaran() {
       }))), "detail GR");
 
       // 5. Faktur pemasok (3-way match cocok) → utang
-      const tglFaktur = tglGr;
+      const tglFaktur = addDays(tglGr, 1);
       const jatuhTempo = addDays(tglFaktur, Number.parseInt(termin, 10) || 30);
       const faktur = await insertOne<{ faktur_id: number }>("faktur_pemasok", {
         pemasok_id: pemasokId, nomor_faktur: `INV-SUP-${urut}`, tanggal_faktur: tglFaktur,
@@ -510,7 +542,7 @@ async function seedPengeluaran() {
 
       // 6. Pembayaran utang
       if (bayar > 0) {
-        const tglBayar = plan.bayar === "LUNAS" ? addDays(tglFaktur, 20) : addDays(tglFaktur, 15);
+        const tglBayar = addDays(tglFaktur, 14);
         const pembayaran = await insertOne<{ pembayaran_id: number }>("pembayaran", {
           no_pembayaran: `PAY-${urut}`, tanggal_pembayaran: tglBayar, jumlah_pembayaran: bayar,
           rekening_bank: "Bank BCA - Rekening Operasional", referensi_pembayaran: `TRF-OUT-${urut}`,
@@ -543,19 +575,46 @@ async function seedPengeluaran() {
 // Validator evaluasi kinerja: Ahmad (HR & Payroll, user 7 / karyawan 10).
 const HR_VALIDATOR = { id_user: 7, id_karyawan: 10 };
 
-// Lembur per bulan (jam) untuk staf operasional & gudang.
-const LEMBUR: Record<number, number> = { 5: 8, 15: 12, 16: 10, 17: 6, 4: 4 };
+// Karyawan studi kasus: dua operator produksi dan satu staf administrasi.
+// Atasan langsung punya akun aplikasi agar evaluasi kinerja bisa dibuat:
+// operator → Mila (Manager Produksi, karyawan 11 / user 8),
+// staf administrasi → Serana (Manager Finance, karyawan 18 / user 15).
+const DUMMY_KARYAWAN = [
+  { nama_karyawan: "Rudi Hartono", jabatan: "Operator Produksi", gaji_pokok: 1500000,
+    id_departemen: 3, id_atasan: 11, atasan_user: 8, tkl: true },
+  { nama_karyawan: "Dedi Kurniawan", jabatan: "Operator Produksi", gaji_pokok: 1500000,
+    id_departemen: 3, id_atasan: 11, atasan_user: 8, tkl: true },
+  { nama_karyawan: "Sinta Lestari", jabatan: "Staf Administrasi", gaji_pokok: 2000000,
+    id_departemen: 1, id_atasan: 18, atasan_user: 15, tkl: false },
+] as const;
+const DUMMY_KARYAWAN_MASUK = "2026-01-05";
+const AKUN_BIAYA_TKL = 6; // 5101 Biaya Tenaga Kerja Langsung
+
+async function ensureDummyKaryawan() {
+  const result: { id_karyawan: number; spec: (typeof DUMMY_KARYAWAN)[number] }[] = [];
+  for (const spec of DUMMY_KARYAWAN) {
+    const existing = must(
+      await supabaseAdmin.from("karyawan").select("id_karyawan")
+        .eq("nama_karyawan", spec.nama_karyawan).eq("tanggal_masuk", DUMMY_KARYAWAN_MASUK).maybeSingle(),
+      "cek karyawan",
+    );
+    if (existing) {
+      result.push({ id_karyawan: Number(existing.id_karyawan), spec });
+      continue;
+    }
+    const created = await insertOne<{ id_karyawan: number }>("karyawan", {
+      nama_karyawan: spec.nama_karyawan, jabatan: spec.jabatan, tanggal_masuk: DUMMY_KARYAWAN_MASUK,
+      status_ptkp: "TK/0", gaji_pokok: spec.gaji_pokok, tunjangan_jabatan: 0, tarif_transport_harian: 0,
+      id_departemen: spec.id_departemen, id_atasan: spec.id_atasan,
+    }, "id_karyawan");
+    result.push({ id_karyawan: Number(created.id_karyawan), spec });
+  }
+  return result;
+}
 
 async function seedPenggajian() {
   log("\n=== Penggajian ===");
-  const karyawan = must(
-    await supabaseAdmin
-      .from("karyawan")
-      .select("id_karyawan, id_user, nama_karyawan, tanggal_masuk, tanggal_keluar, gaji_pokok, id_atasan")
-      .order("id_karyawan"),
-    "karyawan",
-  ) as { id_karyawan: number; id_user: number | null; nama_karyawan: string; tanggal_masuk: string | null; tanggal_keluar: string | null; gaji_pokok: number; id_atasan: number | null }[];
-  const userOf = new Map(karyawan.map((k) => [k.id_karyawan, k.id_user]));
+  const karyawan = await ensureDummyKaryawan();
 
   for (const bulan of BULAN) {
     const periode = `${TAHUN}-${pad(bulan)}`;
@@ -563,41 +622,33 @@ async function seedPenggajian() {
     const akhir = ymd(bulan, lastDay(bulan));
     const jamKerja = hariKerja(bulan) * 8;
 
-    for (const k of karyawan) {
-      if (!k.tanggal_masuk || k.tanggal_masuk > awal) continue; // belum bekerja penuh
-      if (k.tanggal_keluar || Number(k.gaji_pokok) <= 0) continue;
-      // Evaluasi kinerja (syarat gaji) hanya bisa dibuat atasan langsung yang punya akun,
-      // dan tidak boleh divalidasi oleh HR untuk dirinya sendiri.
-      const atasanUser = k.id_atasan ? userOf.get(k.id_atasan) : null;
-      if (!k.id_atasan || !atasanUser || k.id_karyawan === HR_VALIDATOR.id_karyawan) continue;
-
+    for (const { id_karyawan, spec } of karyawan) {
       const sudahAda = must(
         await supabaseAdmin.from("penggajian").select("id_penggajian")
-          .eq("id_karyawan", k.id_karyawan).eq("bulan_periode", bulan).eq("tahun_periode", TAHUN).maybeSingle(),
+          .eq("id_karyawan", id_karyawan).eq("bulan_periode", bulan).eq("tahun_periode", TAHUN).maybeSingle(),
         "cek penggajian",
       );
       if (sudahAda) continue;
 
-      // Bulan yang sudah punya absensi/evaluasi asli tidak disentuh, supaya
-      // data dummy tetap bisa dihapus bersih tanpa mengganggu data asli.
       const [absAda, evalAda] = await Promise.all([
         supabaseAdmin.from("absensi").select("id_absensi", { count: "exact", head: true })
-          .eq("id_karyawan", k.id_karyawan).gte("tanggal", awal).lte("tanggal", akhir),
+          .eq("id_karyawan", id_karyawan).gte("tanggal", awal).lte("tanggal", akhir),
         supabaseAdmin.from("evaluasi_kinerja").select("id_evaluasi", { count: "exact", head: true })
-          .eq("id_karyawan", k.id_karyawan).eq("periode_evaluasi", periode),
+          .eq("id_karyawan", id_karyawan).eq("periode_evaluasi", periode),
       ]);
       if ((absAda.count ?? 0) > 0 || (evalAda.count ?? 0) > 0) {
-        log(`  ${periode} ${k.nama_karyawan}: sudah ada absensi/evaluasi asli, dilewati`);
+        log(`  ${periode} ${spec.nama_karyawan}: sudah ada absensi/evaluasi, dilewati`);
         continue;
       }
 
-      // 1. Rekap absensi & lembur, lalu verifikasi
-      const lembur = LEMBUR[k.id_karyawan] ? LEMBUR[k.id_karyawan] + (bulan % 3) : 0;
+      // 1. Kehadiran penuh tanpa lembur, diverifikasi HR
       await saveRekapBulanan({
-        id_karyawan: k.id_karyawan, bulan, tahun: TAHUN, jam_kerja: jamKerja,
-        jam_lembur: lembur, jam_per_hari: 8, shift_kerja: "Pagi",
+        id_karyawan, bulan, tahun: TAHUN, jam_kerja: jamKerja,
+        jam_lembur: 0, jam_per_hari: 8, shift_kerja: "Pagi",
       });
-      await verifyRekapBulanan({ id_karyawan: k.id_karyawan, bulan, tahun: TAHUN, status_verifikasi: "Terverifikasi" });
+      await verifyRekapBulanan({ id_karyawan, bulan, tahun: TAHUN, status_verifikasi: "Terverifikasi" });
+      const k = { id_karyawan, id_atasan: spec.id_atasan };
+      const atasanUser = spec.atasan_user;
 
       // 2. Evaluasi kinerja: atasan menilai & submit, HR memvalidasi
       const skor = 78 + ((k.id_karyawan * 7 + bulan) % 18);
@@ -611,14 +662,19 @@ async function seedPenggajian() {
       await submitEvaluasi(Number(evaluasi.id_evaluasi), atasan);
       await validateEvaluasi(Number(evaluasi.id_evaluasi), HR_VALIDATOR, { catatan: "Tervalidasi (data dummy)" });
 
-      // 3. Draft gaji → persetujuan manajer (jurnal akrual) → pencairan finance
+      // 3. Draft gaji (tanpa BPJS/potongan) → persetujuan manajer → pencairan finance.
+      //    Gaji operator dibebankan ke Biaya TKL, staf administrasi ke beban gaji periode.
       const draft = (await generateDraftPenggajian({
-        id_karyawan: k.id_karyawan, bulan_periode: bulan, tahun_periode: TAHUN,
+        id_karyawan, bulan_periode: bulan, tahun_periode: TAHUN,
+        hitung_bpjs_otomatis: false, ikut_bpjs_kesehatan: false, ikut_bpjs_ketenagakerjaan: false,
       })) as { id_penggajian: number };
       const id = Number(draft.id_penggajian);
-      await approveFinance(id, USERS.sugatra.id, { tgl_jurnal: akhir });
+      await approveFinance(id, USERS.sugatra.id, {
+        tgl_jurnal: akhir,
+        ...(spec.tkl ? { akun_beban_gaji_id: AKUN_BIAYA_TKL } : {}),
+      });
       await payPayroll(id, { tgl_bayar: akhir }, USERS.michelle.id);
-      log(`  ${periode} ${k.nama_karyawan}: penggajian #${id} dibayar`);
+      log(`  ${periode} ${spec.nama_karyawan}: penggajian #${id} dibayar`);
     }
   }
 }
@@ -747,7 +803,8 @@ async function hapusPenggajian() {
   log(
     "Hapus evaluasi dummy lewat SQL Editor Supabase:\n" +
       "  delete from evaluasi_kinerja_log where id_evaluasi in (select id_evaluasi from evaluasi_kinerja where keterangan_evaluasi like '[DUMMY]%');\n" +
-      "  delete from evaluasi_kinerja where keterangan_evaluasi like '[DUMMY]%';",
+      "  delete from evaluasi_kinerja where keterangan_evaluasi like '[DUMMY]%';\n" +
+      `  delete from karyawan k where tanggal_masuk = '${DUMMY_KARYAWAN_MASUK}' and nama_karyawan in (${DUMMY_KARYAWAN.map((d) => `'${d.nama_karyawan}'`).join(", ")}) and not exists (select 1 from penggajian p where p.id_karyawan = k.id_karyawan);`,
   );
 }
 
