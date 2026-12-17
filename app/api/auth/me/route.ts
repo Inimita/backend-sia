@@ -86,7 +86,11 @@ export async function GET() {
         .from("cycle_assignments")
         .select("id_assignment, siklus")
         .eq("id_user", user.id_user)
-        .eq("is_active", true);
+        .eq("is_active", true)
+        // Assignment terbaru lebih dulu: frontend memakai urutan ini untuk
+        // menentukan halaman awal setelah login.
+        .order("assigned_at", { ascending: false, nullsFirst: false })
+        .order("id_assignment", { ascending: false });
 
     if (assignmentError) throw assignmentError;
 
