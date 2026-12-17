@@ -65,6 +65,18 @@ export const updatePenggajianSchema = z.object({
 
 export const payPenggajianSchema = z.object({
   tgl_bayar: z.string().optional(),
-  akun_beban_gaji_id: z.number().int().positive(),
-  akun_kas_bank_id: z.number().int().positive(),
+  // Pencairan: Debit Utang Gaji (2102) / Kredit Kas/Bank (1101).
+  // Bila akun tidak dikirim, database memakai akun berdasarkan kodenya.
+  akun_utang_gaji_id: z.number().int().positive().optional(),
+  akun_kas_bank_id: z.number().int().positive().optional(),
+});
+
+// Persetujuan manajer + jurnal akrual: Debit Beban Gaji (5103) / Kredit Utang Gaji (2102),
+// Utang PPh 21 (2103), Utang Iuran BPJS (2104).
+export const approvePenggajianSchema = z.object({
+  tgl_jurnal: z.string().optional(),
+  akun_beban_gaji_id: z.number().int().positive().optional(),
+  akun_utang_gaji_id: z.number().int().positive().optional(),
+  akun_utang_pph21_id: z.number().int().positive().optional(),
+  akun_utang_potongan_id: z.number().int().positive().optional(),
 });

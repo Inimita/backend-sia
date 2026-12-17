@@ -22,10 +22,19 @@ export function getSupabaseAdmin(): SupabaseClient {
   return _supabaseAdmin;
 }
 
+// Lazy proxy: the client is created on first use. Properties defined directly on
+// the proxy (e.g. test mocks via node:test `mock.method`) take precedence.
 export const supabaseAdmin = new Proxy({} as SupabaseClient, {
-  get(_target, prop, receiver) {
+  get(target, prop) {
     const client = getSupabaseAdmin();
-    const value = Reflect.get(client, prop, receiver);
-    return typeof value === "function" ? value.bind(client) : value;
+    const value = Object.prototype.hasOwnProperty.call(target, prop)
+      ? Reflect.get(target, prop)
+      : Reflect.get(client, prop);
+    if (typeof value !== "function") return value;
+    // Bind the client's own methods to the client; leave overrides untouched.
+    return value === Reflect.get(client, prop) ? value.bind(client) : value;
+  },
+  getPrototypeOf() {
+    return Object.getPrototypeOf(getSupabaseAdmin());
   },
 });

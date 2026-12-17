@@ -1,4 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
+import {
+  requireAuthenticatedKaryawan,
+  requireAuthorization,
+} from "@/lib/auth/authorize";
 import * as payrollService from "@/modules/penggajian/payroll/payroll.service";
 
 export async function GET(req: NextRequest) {
@@ -9,6 +13,17 @@ export async function GET(req: NextRequest) {
 
     if (!id_karyawan) {
       return NextResponse.json({ error: "Parameter id_karyawan wajib diisi" }, { status: 400 });
+    }
+
+    // Slip gaji hanya untuk karyawan pemiliknya, atau petugas dengan izin salary:read
+    // (HR & payroll, finance, manajer penggajian).
+    const self = await requireAuthenticatedKaryawan();
+    const isOwner = self.authenticated && self.id_karyawan === Number(id_karyawan);
+    if (!isOwner) {
+      const auth = await requireAuthorization("penggajian", "salary:read");
+      if (!auth.authorized) {
+        return auth.response;
+      }
     }
 
     const data = await payrollService.getSlipGajiKaryawan(
