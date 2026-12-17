@@ -242,10 +242,10 @@ export async function createSalesOrder(rawBody, actor, idempotencyKey = null) {
     projectedExposureMinor,
   );
 
+  // Setiap penjualan kredit wajib disetujui manajer (sales_orders:approve);
+  // eksposur & sisa plafon dicatat di creditApproval sebagai bahan keputusan.
   const needsCreditApproval =
-    paymentMethod === "KREDIT" &&
-    totalAmountMinor > 0 &&
-    projectedExposureMinor > customerCreditLimitMinor;
+    paymentMethod === "KREDIT" && totalAmountMinor > 0;
 
   const initialCreditStatus = needsCreditApproval ? "PENDING" : "NOT_REQUIRED";
   const initialOrderStatus =
