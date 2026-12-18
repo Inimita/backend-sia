@@ -23,7 +23,9 @@ export async function POST(request: NextRequest, { params }: Params) {
   } catch (error: unknown) {
     console.error("REVIEW ERROR:", error);
     const message =
-      error instanceof Error ? error.message : "Terjadi kesalahan";
+      error instanceof Error
+        ? error.message
+        : (error as { message?: string } | null)?.message || "Terjadi kesalahan";
     const status = message === "Production order tidak ditemukan" ? 404 : 400;
     return NextResponse.json({ message }, { status });
   }

@@ -23,7 +23,7 @@ export const GET = withRevenueAuth(
     duty: REVENUE_DUTIES.CYCLE_READ,
   },
   async () => {
-    const items = listRevenueProducts();
+    const items = await listRevenueProducts();
     return listResponse({
       items,
       total: items.length,
