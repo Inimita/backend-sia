@@ -1,3 +1,4 @@
+
 import { z } from "zod";
 
 const MAX_INTEGER_ID = 2147483647;
@@ -55,13 +56,39 @@ const moneySchema = z
         code: "custom",
         message: "Nilai melebihi batas NUMERIC(18,2)",
       });
-      return;
+    }
+  });
+
+const detailFakturSchema = z
+  .object({
+    bahan_id: positiveId,
+    jumlah_ditagihkan: moneySchema,
+    harga_satuan: moneySchema,
+  })
+  .strict()
+  .superRefine((value, context) => {
+    if (Number(value.jumlah_ditagihkan) <= 0) {
+      context.addIssue({
+        code: "custom",
+        path: ["jumlah_ditagihkan"],
+        message: "Jumlah yang ditagihkan harus lebih besar dari nol",
+      });
+    }
+
+    if (Number(value.harga_satuan) <= 0) {
+      context.addIssue({
+        code: "custom",
+        path: ["harga_satuan"],
+        message: "Harga satuan harus lebih besar dari nol",
+      });
     }
   });
 
 export const createFakturPemasokSchema = z
   .object({
     pemasok_id: positiveId,
+
+    po_id: positiveId,
 
     nomor_faktur: z
       .string()
@@ -78,6 +105,11 @@ export const createFakturPemasokSchema = z
     jumlah_pajak: moneySchema,
 
     total_faktur: moneySchema,
+
+    details: z
+      .array(detailFakturSchema)
+      .min(1, "Faktur harus memiliki minimal satu detail bahan")
+      .max(100),
   })
   .strict()
   .superRefine((value, context) => {
@@ -86,6 +118,16 @@ export const createFakturPemasokSchema = z
         code: "custom",
         path: ["tanggal_jatuh_tempo"],
         message: "Tanggal jatuh tempo tidak boleh sebelum tanggal faktur",
+      });
+    }
+
+    const materialIds = value.details.map((detail) => detail.bahan_id);
+
+    if (new Set(materialIds).size !== materialIds.length) {
+      context.addIssue({
+        code: "custom",
+        path: ["details"],
+        message: "Bahan yang sama tidak boleh muncul lebih dari satu kali",
       });
     }
 

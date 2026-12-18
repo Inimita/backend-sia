@@ -14,8 +14,13 @@ import type {
   CreateAkunInput,
   CreateGrupAkunInput,
   CreateJurnalInput,
+  JurnalDetailEnrichedRecord,
   JurnalDetailInsert,
+  JurnalDetailRecord,
   JurnalInsert,
+  JurnalListItem,
+  JurnalListResult,
+  JurnalWithDetails,
   ListJurnalOptions,
 } from "./akuntansi.types";
 
@@ -56,16 +61,23 @@ function toCents(value: number | string): bigint {
   return result;
 }
 
+
 function fromCents(value: bigint): string {
-  if (value < ZERO || value > MAX_MONEY_CENTS) {
+  const isNegative = value < ZERO;
+  const absoluteValue = isNegative ? -value : value;
+
+  if (absoluteValue > MAX_MONEY_CENTS) {
     throw new Error("Nilai uang melebihi batas NUMERIC(18,2)");
   }
 
-  const integerPart = value / ONE_HUNDRED;
-  const decimalPart = String(value % ONE_HUNDRED).padStart(2, "0");
+  const integerPart = absoluteValue / ONE_HUNDRED;
+  const decimalPart = String(
+    absoluteValue % ONE_HUNDRED,
+  ).padStart(2, "0");
 
-  return `${integerPart.toString()}.${decimalPart}`;
+  return `${isNegative ? "-" : ""}${integerPart.toString()}.${decimalPart}`;
 }
+
 
 function getTodayJakarta(): string {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -130,11 +142,13 @@ export async function listAkun() {
   return repository.listAkun();
 }
 
+
 /**
  * Membuat jurnal berstatus Draft.
  *
- * Detail jurnal disimpan setelah header berhasil dibuat.
- * Jika penyimpanan detail gagal, header dihapus sebagai kompensasi.
+ * Header, detail jurnal, dan buku pembantu disimpan
+ * secara berurutan. Jika penyimpanan gagal, sistem
+ * mencoba membersihkan data jurnal yang sudah dibuat.
  */
 export async function createJurnal(
   rawInput: unknown,
@@ -145,6 +159,20 @@ export async function createJurnal(
   const input = createJurnalSchema.parse(
     rawInput,
   ) as CreateJurnalInput;
+
+  if (
+    input.jenis_sumber !== "PENGUJIAN" &&
+    input.jenis_sumber !== "MANUAL"
+  ) {
+    const existingBySource = await repository.findJurnalBySource(
+      input.jenis_sumber,
+      input.sumber_id,
+    );
+
+    if (existingBySource) {
+      throw new Error("Jurnal untuk sumber transaksi tersebut sudah ada");
+    }
+  }
 
   const accountIds = [
     ...new Set(input.details.map((detail) => detail.akun_id)),
@@ -199,21 +227,30 @@ export async function createJurnal(
     throw new Error("Total jurnal melebihi batas NUMERIC(18,2)");
   }
 
-  const header: Omit<
-    JurnalInsert,
-    "no_jurnal"
-  > = {
+  const header: Omit<JurnalInsert, "no_jurnal"> = {
     tanggal_jurnal: input.tanggal_jurnal,
     deskripsi: input.deskripsi,
     jenis_sumber: input.jenis_sumber,
     sumber_id: input.sumber_id,
     status: "Draft",
+    siklus: "pengeluaran",
     dibuat_oleh: validatedActorId,
     diposting_oleh: null,
     tanggal_posting: null,
   };
 
   const created = await repository.createJurnal(header);
+
+  const bukuPembantuRows: BukuPembantuInsert[] = (
+    input.buku_pembantu ?? []
+  ).map((item) => ({
+    pemasok_id: item.pemasok_id,
+    utang_id: item.utang_id,
+    jurnal_id: created.jurnal_id,
+    debit: fromCents(toCents(item.debit)),
+    kredit: fromCents(toCents(item.kredit)),
+    saldo: fromCents(toCents(item.saldo)),
+  }));
 
   try {
     await repository.createJurnalDetails(
@@ -222,12 +259,28 @@ export async function createJurnal(
         jurnal_id: created.jurnal_id,
       })),
     );
+
+    if (bukuPembantuRows.length > 0) {
+      await repository.createBukuPembantu(bukuPembantuRows);
+    }
   } catch (error) {
+    let cleanupFailed = false;
+
+    try {
+      await repository.deleteBukuPembantu(created.jurnal_id);
+    } catch {
+      cleanupFailed = true;
+    }
+
     try {
       await repository.deleteJurnal(created.jurnal_id);
     } catch {
+      cleanupFailed = true;
+    }
+
+    if (cleanupFailed) {
       throw new Error(
-        `Jurnal ${created.jurnal_id} telah dibuat, tetapi penyimpanan detail dan pembersihan header gagal. Periksa data jurnal sebelum mengulangi proses.`,
+        `Jurnal ${created.jurnal_id} gagal disimpan secara lengkap dan pembersihan data juga gagal. Periksa data jurnal sebelum mengulangi proses.`,
       );
     }
 
@@ -237,21 +290,75 @@ export async function createJurnal(
   return getJurnalById(created.jurnal_id);
 }
 
-/**
- * Mengambil daftar jurnal.
- */
-export async function listJurnal(rawQuery: unknown = {}) {
-  const options = listJurnalQuerySchema.parse(rawQuery);
+function sumJournalDetails(details: JurnalDetailRecord[]): {
+  total_debit: string;
+  total_kredit: string;
+} {
+  let debit = ZERO;
+  let kredit = ZERO;
 
-  return repository.findAllJurnal(
-    options as ListJurnalOptions,
-  );
+  for (const d of details) {
+    debit += toCents(d.debit ?? "0");
+    kredit += toCents(d.kredit ?? "0");
+  }
+
+  return {
+    total_debit: fromCents(debit),
+    total_kredit: fromCents(kredit),
+  };
 }
 
 /**
- * Mengambil detail jurnal.
+ * Mengambil daftar jurnal beserta total debit dan kredit.
  */
-export async function getJurnalById(rawId: unknown) {
+export async function listJurnal(
+  rawQuery: unknown = {},
+): Promise<JurnalListResult> {
+  const options = listJurnalQuerySchema.parse(rawQuery);
+
+  const result = await repository.findAllJurnal(
+    options as ListJurnalOptions,
+  );
+
+  if (result.items.length === 0) {
+    return {
+      items: [],
+      total: result.total,
+      nextCursor: result.nextCursor,
+    };
+  }
+
+  const jurnalIds = result.items.map((item) => item.jurnal_id);
+  const allDetails = await repository.findJurnalDetailsByJurnalIds(jurnalIds);
+
+  const detailsByJurnal = new Map<number, JurnalDetailRecord[]>();
+  for (const detail of allDetails) {
+    const list = detailsByJurnal.get(detail.jurnal_id) ?? [];
+    list.push(detail);
+    detailsByJurnal.set(detail.jurnal_id, list);
+  }
+
+  const items: JurnalListItem[] = result.items.map((item) => {
+    const totals = sumJournalDetails(detailsByJurnal.get(item.jurnal_id) ?? []);
+    return {
+      ...item,
+      ...totals,
+    };
+  });
+
+  return {
+    items,
+    total: result.total,
+    nextCursor: result.nextCursor,
+  };
+}
+
+/**
+ * Mengambil detail jurnal beserta nama/kode akun dan total debit/kredit.
+ */
+export async function getJurnalById(
+  rawId: unknown,
+): Promise<JurnalWithDetails> {
   const id = jurnalIdSchema.parse(rawId);
 
   const jurnal = await repository.findJurnalById(id);
@@ -265,11 +372,158 @@ export async function getJurnalById(rawId: unknown) {
     repository.findBukuPembantuByJurnal(id),
   ]);
 
+  const accountIds = [...new Set(details.map((d) => d.akun_id))];
+  const accounts = await repository.findAkunByIds(accountIds);
+  const accountById = new Map(accounts.map((a) => [a.akun_id, a]));
+
+  const enrichedDetails: JurnalDetailEnrichedRecord[] = details.map((d) => {
+    const account = accountById.get(d.akun_id);
+    return {
+      ...d,
+      akun_kode: account?.akun_kode ?? null,
+      akun_nama: account?.akun_nama ?? null,
+    };
+  });
+
+  const totals = sumJournalDetails(details);
+
   return {
     ...jurnal,
-    details,
+    ...totals,
+    details: enrichedDetails,
     buku_pembantu: bukuPembantu,
   };
+}
+
+async function resolvePengeluaranAccounts() {
+  const accounts = await repository.findAkunByKodes(["1101", "1102", "2101"]);
+  const byCode = new Map(
+    accounts
+      .filter((a) => a.akun_kode !== null)
+      .map((a) => [a.akun_kode as string, a]),
+  );
+
+  const kasBank = byCode.get("1101");
+  const persediaan = byCode.get("1102");
+  const utangUsaha = byCode.get("2101");
+
+  if (!kasBank || !persediaan || !utangUsaha) {
+    throw new Error(
+      "Master akun siklus pengeluaran (1101, 1102, 2101) belum lengkap di database",
+    );
+  }
+
+  return { kasBank, persediaan, utangUsaha };
+}
+
+/**
+ * Membentuk jurnal otomatis Draft untuk pengakuan utang (TRANSAKSI_UTANG):
+ * Debit: 1102 Persediaan Bahan Baku
+ * Kredit: 2101 Utang Usaha
+ */
+export async function createAutoJurnalForUtang(params: {
+  utangId: number;
+  tanggalJurnal: string;
+  jumlahUtang: string | number;
+  pemasokId: number | null;
+  nomorFaktur?: string | null;
+  namaPemasok?: string | null;
+  actorId: number;
+}): Promise<JurnalWithDetails> {
+  const existing = await repository.findJurnalBySource(
+    "TRANSAKSI_UTANG",
+    params.utangId,
+  );
+  if (existing) {
+    return getJurnalById(existing.jurnal_id);
+  }
+
+  const { persediaan, utangUsaha } = await resolvePengeluaranAccounts();
+  const amount = fromCents(toCents(params.jumlahUtang));
+
+  const fakturLabel = params.nomorFaktur ?? `#${params.utangId}`;
+  const pemasokLabel = params.namaPemasok ? ` (${params.namaPemasok})` : "";
+
+  return createJurnal(
+    {
+      tanggal_jurnal: params.tanggalJurnal,
+      deskripsi: `Pengakuan utang faktur ${fakturLabel}${pemasokLabel}`,
+      jenis_sumber: "TRANSAKSI_UTANG",
+      sumber_id: params.utangId,
+      details: [
+        { akun_id: persediaan.akun_id, debit: amount, kredit: "0.00" },
+        { akun_id: utangUsaha.akun_id, debit: "0.00", kredit: amount },
+      ],
+      buku_pembantu:
+        params.pemasokId && params.pemasokId > 0
+          ? [
+              {
+                pemasok_id: params.pemasokId,
+                utang_id: params.utangId,
+                debit: "0.00",
+                kredit: amount,
+                saldo: amount,
+              },
+            ]
+          : undefined,
+    },
+    params.actorId,
+  );
+}
+
+/**
+ * Membentuk jurnal otomatis Draft untuk pembayaran utang (PEMBAYARAN):
+ * Debit: 2101 Utang Usaha
+ * Kredit: 1101 Kas/Bank
+ */
+export async function createAutoJurnalForPembayaran(params: {
+  pembayaranId: number;
+  noPembayaran?: string | null;
+  tanggalPembayaran: string;
+  jumlahPembayaran: string | number;
+  allocations: Array<{
+    utang_id: number;
+    pemasok_id: number | null;
+    jumlah_alokasi: string | number;
+    sisa_baru?: string | number;
+  }>;
+  actorId: number;
+}): Promise<JurnalWithDetails> {
+  const existing = await repository.findJurnalBySource(
+    "PEMBAYARAN",
+    params.pembayaranId,
+  );
+  if (existing) {
+    return getJurnalById(existing.jurnal_id);
+  }
+
+  const { kasBank, utangUsaha } = await resolvePengeluaranAccounts();
+  const totalAmount = fromCents(toCents(params.jumlahPembayaran));
+
+  const bukuPembantu = params.allocations
+    .filter((a) => a.pemasok_id !== null && a.pemasok_id > 0)
+    .map((a) => ({
+      pemasok_id: a.pemasok_id as number,
+      utang_id: a.utang_id,
+      debit: fromCents(toCents(a.jumlah_alokasi)),
+      kredit: "0.00",
+      saldo: fromCents(toCents(a.sisa_baru ?? "0")),
+    }));
+
+  return createJurnal(
+    {
+      tanggal_jurnal: params.tanggalPembayaran,
+      deskripsi: `Pembayaran utang ${params.noPembayaran ?? `#${params.pembayaranId}`}`,
+      jenis_sumber: "PEMBAYARAN",
+      sumber_id: params.pembayaranId,
+      details: [
+        { akun_id: utangUsaha.akun_id, debit: totalAmount, kredit: "0.00" },
+        { akun_id: kasBank.akun_id, debit: "0.00", kredit: totalAmount },
+      ],
+      buku_pembantu: bukuPembantu.length > 0 ? bukuPembantu : undefined,
+    },
+    params.actorId,
+  );
 }
 
 /**
@@ -298,6 +552,17 @@ export async function postJurnal(
 
   if (jurnal.status !== "Draft") {
     throw new Error("Hanya jurnal Draft yang dapat diposting");
+  }
+
+    if (jurnal.jenis_sumber === "TRANSAKSI_UTANG") {
+    const bukuPembantu =
+      await repository.findBukuPembantuByJurnal(jurnalId);
+
+    if (bukuPembantu.length === 0) {
+      throw new Error(
+        "Jurnal transaksi utang harus memiliki buku pembantu sebelum diposting",
+      );
+    }
   }
 
   const details = await repository.findJurnalDetails(jurnalId);

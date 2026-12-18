@@ -84,10 +84,29 @@ export async function getPenerimaanById(rawId: unknown) {
 
   const details = await repository.findDetails(id);
 
+  const materials = await repository.findMaterials(
+    details.map((detail) => detail.bahan_id),
+  );
+  const users = await repository.findUsersByIds(
+  header.qc_oleh !== null ? [header.qc_oleh] : [],
+);
+
+const qcUser = users.find(
+  (user) => user.id_user === header.qc_oleh,
+) ?? null;
+
+  const materialById = new Map(
+    materials.map((material) => [material.bahan_id, material]),
+  );
+
   return {
-    ...header,
-    details,
-  };
+  ...header,
+  qc_user: qcUser,
+  details: details.map((detail) => ({
+    ...detail,
+    bahan: materialById.get(detail.bahan_id) ?? null,
+  })),
+};
 }
 
 /**
@@ -224,15 +243,18 @@ export async function createPenerimaan(
       ),
       jumlah_lolos: null,
       jumlah_ditolak: null,
+      nomor_batch: item.nomor_batch?.trim() || null,
+      lokasi_penyimpanan: item.lokasi_penyimpanan?.trim() || null,
     }));
 
-  const header = await repository.createHeader(
-    input.po_id,
-    validatedActorId,
-    input.tanggal_penerimaan ??
-      repository.getTodayJakarta(),
-    input.catatan_selisih ?? null,
-  );
+const header = await repository.createHeader(
+  input.po_id,
+  validatedActorId,
+  input.tanggal_penerimaan ??
+    repository.getTodayJakarta(),
+  input.nomor_surat_jalan?.trim() || null,
+  input.catatan_selisih ?? null,
+);
 
   try {
     await repository.createDetails(

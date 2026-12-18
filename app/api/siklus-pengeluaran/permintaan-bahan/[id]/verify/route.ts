@@ -1,11 +1,8 @@
-import { getPermintaanBahanById } from "@/modules/siklus-pengeluaran/permintaan-bahan/permintaan-bahan.service";
+
+import { getPermintaanBahanById, verifyPermintaanBahan } from "@/modules/siklus-pengeluaran/permintaan-bahan/permintaan-bahan.service";
 import { writeAuditTrail } from "@/modules/siklus-pengeluaran/audit-trail/audit-trail.writer";
 import { NextRequest, NextResponse } from "next/server";
 import { ZodError } from "zod";
-
-import {
-  verifyPermintaanBahan,
-} from "@/modules/siklus-pengeluaran/permintaan-bahan/permintaan-bahan.service";
 
 import { requireAuthorization } from "@/lib/auth/authorize";
 
@@ -29,11 +26,27 @@ export async function POST(
     }
 
     const { id } = await params;
-    const nilaiLama = await getPermintaanBahanById(id);
+    const requestId = Number(id);
+
+    // Validasi ID dari parameter URL
+    if (
+      !Number.isSafeInteger(requestId) ||
+      requestId <= 0
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: "ID permintaan bahan tidak valid",
+        },
+        { status: 400 }
+      );
+    }
+
+    const nilaiLama = await getPermintaanBahanById(requestId);
     const body: unknown = await request.json();
 
     const data = await verifyPermintaanBahan(
-      id,
+      requestId,
       auth.context.id_user,
       body
     );

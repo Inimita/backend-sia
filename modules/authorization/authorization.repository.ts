@@ -19,6 +19,17 @@ export async function findUserByAuthId(authUserId: string) {
   return data;
 }
 
+export async function findRoleCode(id_role: number) {
+  const { data, error } = await supabaseAdmin
+    .from("roles")
+    .select("kode_role")
+    .eq("id_role", id_role)
+    .maybeSingle();
+
+  if (error) throw error;
+  return data?.kode_role ?? null;
+}
+
 // Mengambil assignment aktif berdasarkan user dan siklus
 export async function findActiveAssignment(
   id_user: number,

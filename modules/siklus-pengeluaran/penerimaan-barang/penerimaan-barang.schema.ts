@@ -114,6 +114,8 @@ const receiveItemSchema = z
   .object({
     bahan_id: positiveId,
     jumlah_diterima: decimalQuantity,
+    nomor_batch: optionalText(100),
+    lokasi_penyimpanan: optionalText(200),
   })
   .strict();
 
@@ -121,6 +123,7 @@ export const createPenerimaanSchema = z
   .object({
     po_id: positiveId,
     tanggal_penerimaan: z.iso.date().nullable().optional(),
+    nomor_surat_jalan: optionalText(100),
     catatan_selisih: optionalText(500),
     details: z.array(receiveItemSchema).min(1).max(200),
   })

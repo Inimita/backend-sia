@@ -28,9 +28,10 @@ export async function findAll() {
         status
       ),
       penyimpanan_gudang(
-        id_penyimpanan,
-        lokasi_rak,
-        tanggal_simpan
+      id_penyimpanan,
+      lokasi_rak,
+      tanggal_simpan,
+      jumlah_tersimpan
       ),
       biaya_produksi(
         biaya_bahan_baku,
@@ -75,9 +76,10 @@ export async function findById(id: number) {
         status
       ),
       penyimpanan_gudang(
-        id_penyimpanan,
-        lokasi_rak,
-        tanggal_simpan
+      id_penyimpanan,
+      lokasi_rak,
+      tanggal_simpan,
+      jumlah_tersimpan
       ),
       biaya_produksi(
         biaya_bahan_baku,
@@ -145,16 +147,25 @@ export async function update(
 export async function updateProductionResult(
   id: number,
   actualQuantity: number,
+  rejectQuantity = 0,
 ) {
-  const { data, error } = await supabaseAdmin
-    .from(TABLE)
-    .update({
-      actual_quantity: actualQuantity,
-      status_mutu: "Menunggu QC",
-    })
-    .eq("id_batch", id)
-    .select()
-    .single();
+  const run = (withReject: boolean) =>
+    supabaseAdmin
+      .from(TABLE)
+      .update({
+        actual_quantity: actualQuantity,
+        status_mutu: "Menunggu QC",
+        ...(withReject ? { jumlah_reject: rejectQuantity } : {}),
+      })
+      .eq("id_batch", id)
+      .select()
+      .single();
+
+  let { data, error } = await run(true);
+  // Sebelum migrasi 030 diterapkan kolom jumlah_reject belum ada: simpan tanpa kolom itu.
+  if (error && (error.code === "PGRST204" || error.code === "42703")) {
+    ({ data, error } = await run(false));
+  }
 
   if (error) throw error;
   return data;
@@ -257,6 +268,7 @@ export async function upsertStorage(input: {
   id_batch: number;
   lokasi_rak: string;
   tanggal_simpan: string;
+  jumlah_tersimpan: number;
 }) {
   const { data, error } = await supabaseAdmin
     .from("penyimpanan_gudang")
@@ -276,11 +288,30 @@ export async function upsertBiaya(input: {
   biaya_tkl: number;
   biaya_bop: number;
 }) {
-  const { data, error } = await supabaseAdmin
+  // Tanpa constraint unik id_batch (sebelum migrasi 029) upsert onConflict ditolak
+  // Postgres, jadi cari baris yang ada lalu update atau insert.
+  const { data: existing, error: findError } = await supabaseAdmin
     .from("biaya_produksi")
-    .upsert(input, { onConflict: "id_batch" })
-    .select()
-    .single();
+    .select("id_biaya")
+    .eq("id_batch", input.id_batch)
+    .order("id_biaya", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (findError) throw findError;
+
+  const { data, error } = existing
+    ? await supabaseAdmin
+        .from("biaya_produksi")
+        .update(input)
+        .eq("id_biaya", existing.id_biaya)
+        .select()
+        .single()
+    : await supabaseAdmin
+        .from("biaya_produksi")
+        .insert(input)
+        .select()
+        .single();
 
   if (error) throw error;
   return data;
@@ -316,4 +347,54 @@ export async function createOtorisasi(input: {
 
   if (error) throw error;
   return data;
+}
+
+
+
+/**
+ * Bahan per unit produk (BOM) untuk batch, beserta harga standar bahan.
+ * Dipakai untuk menghitung HPP otomatis.
+ */
+export async function findBomCostLines(idBatch: number) {
+  const { data, error } = await supabaseAdmin
+    .from(TABLE)
+    .select(`
+      id_batch,
+      actual_quantity,
+      production_order(
+        rencana_produksi(
+          id_bom,
+          bom(
+            detail_bom(
+              jumlah_kebutuhan,
+              satuan,
+              bahan(bahan_id, kode_bahan, nama_bahan, satuan, harga_standar)
+            )
+          )
+        )
+      )
+    `)
+    .eq("id_batch", idBatch)
+    .maybeSingle();
+
+  if (error) throw error;
+  return data;
+}
+
+/** Harga beli terakhir per bahan dari PO (cadangan bila harga standar kosong). */
+export async function findLatestPurchasePrices(bahanIds: number[]) {
+  if (bahanIds.length === 0) return new Map<number, number>();
+  const { data, error } = await supabaseAdmin
+    .from("detail_po")
+    .select("bahan_id, harga_satuan, detail_po_id")
+    .in("bahan_id", bahanIds)
+    .order("detail_po_id", { ascending: false });
+
+  if (error) throw error;
+  const prices = new Map<number, number>();
+  for (const row of data ?? []) {
+    const id = Number(row.bahan_id);
+    if (!prices.has(id)) prices.set(id, Number(row.harga_satuan ?? 0));
+  }
+  return prices;
 }

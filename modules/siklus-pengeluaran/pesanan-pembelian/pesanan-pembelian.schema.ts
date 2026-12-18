@@ -129,7 +129,7 @@ export const createPoSchema = z
 
 export const approvalSchema = z
   .object({
-    keputusan: z.enum(["Disetujui", "Ditolak"]),
+    keputusan: z.enum(["Disetujui", "Perlu Revisi"]),
 
     alasan: z
       .string()
@@ -138,6 +138,16 @@ export const approvalSchema = z
       .max(500),
 
     tingkat_persetujuan: optionalText(100),
+  })
+  .strict();
+
+export const resubmitPoSchema = z
+  .object({
+    alasan: z
+      .string()
+      .trim()
+      .min(5, "Alasan minimal 5 karakter")
+      .max(500),
   })
   .strict();
 

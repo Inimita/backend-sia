@@ -12,6 +12,7 @@ import {
   serviceUnavailableError,
   unprocessableError,
 } from "../lib/errors.js";
+import { getSupabaseAdmin } from "../infra/supabase-admin.js";
 
 export const RETURN_ITEM_CLASSIFICATIONS = Object.freeze({
   GOOD_RESELLABLE: "GOOD_RESELLABLE",
@@ -23,38 +24,83 @@ export const RETURN_ITEM_CLASSIFICATIONS = Object.freeze({
 const DEFAULT_STUB_PRODUCTS = [
   {
     productId: 1,
-    sku: "PRD-0001",
-    productName: "Produk Standar A",
-    unitCostMinor: 7500000, // Rp75.000,00
+    sku: "PRD-FC1L",
+    productName: "Ultra Milk Full Cream 1L",
+    packSpec: "12 × 1L Aseptik",
+    unit: "karton",
+    unitCostMinor: 5400000, // HPP Rp54.000,00 / karton
+    sellingPriceMinor: 14400000, // Harga Jual Rp144.000,00 / karton
     qtyOnHand: 500,
     qtyReserved: 0,
     qtyHeld: 0,
   },
   {
     productId: 2,
-    sku: "PRD-0002",
-    productName: "Produk Standar B",
-    unitCostMinor: 12000000, // Rp120.000,00
-    qtyOnHand: 250,
+    sku: "PRD-COK250",
+    productName: "Ultra Milk Cokelat 250ml",
+    packSpec: "24 × 250ml Aseptik",
+    unit: "karton",
+    unitCostMinor: 4850000, // HPP Rp48.500,00 / karton
+    sellingPriceMinor: 9600000, // Harga Jual Rp96.000,00 / karton
+    qtyOnHand: 450,
     qtyReserved: 0,
     qtyHeld: 0,
   },
   {
     productId: 3,
-    sku: "PRD-0003",
-    productName: "Produk Standar C",
-    unitCostMinor: 35000000, // Rp350.000,00
-    qtyOnHand: 100,
+    sku: "PRD-TK300",
+    productName: "Teh Kotak Jasmine 300ml",
+    packSpec: "24 × 300ml Aseptik",
+    unit: "karton",
+    unitCostMinor: 3600000, // HPP Rp36.000,00 / karton
+    sellingPriceMinor: 7200000, // Harga Jual Rp72.000,00 / karton
+    qtyOnHand: 600,
+    qtyReserved: 0,
+    qtyHeld: 0,
+  },
+  {
+    productId: 4,
+    sku: "PRD-KI250",
+    productName: "Sari Kacang Ijo 250ml",
+    packSpec: "24 × 250ml Aseptik",
+    unit: "karton",
+    unitCostMinor: 3950000, // HPP Rp39.500,00 / karton
+    sellingPriceMinor: 8400000, // Harga Jual Rp84.000,00 / karton
+    qtyOnHand: 400,
     qtyReserved: 10,
     qtyHeld: 5,
   },
 ];
+
+export const REVENUE_WAREHOUSES = Object.freeze([
+  Object.freeze({
+    warehouseId: "WH-CMH",
+    warehouseCode: "WH-CMH",
+    warehouseName: "Gudang Jadi Cimahi",
+    region: "Jawa Barat",
+  }),
+  Object.freeze({
+    warehouseId: "WH-BDG",
+    warehouseCode: "WH-BDG",
+    warehouseName: "Gudang Distribusi Bandung",
+    region: "Jawa Barat",
+  }),
+  Object.freeze({
+    warehouseId: "WH-SMG",
+    warehouseCode: "WH-SMG",
+    warehouseName: "Gudang Distribusi Semarang",
+    region: "Jawa Tengah",
+  }),
+]);
+
+const STUB_CATALOG_VERSION = "ultrajaya-v3";
 
 function isStubMode() {
   return process.env.REVENUE_USE_CORE_STUBS === "true";
 }
 
 function assertStubModeConnected() {
+  if (usesDatabaseInventory()) return;
   if (!isStubMode()) {
     throw serviceUnavailableError(
       "Inventory bridge Core belum disambungkan (aktifkan REVENUE_USE_CORE_STUBS=\"true\" saat mode isolasi).",
@@ -68,21 +114,212 @@ function assertStubModeConnected() {
  *   productId: number,
  *   sku: string,
  *   productName: string,
+ *   packSpec: string,
+ *   unit: string,
  *   unitCostMinor: number,
+ *   sellingPriceMinor: number,
  *   qtyOnHand: number,
  *   qtyReserved: number,
  *   qtyHeld: number
  * }>}
  */
 function getInventoryStubStore() {
-  if (!globalThis.__revenueInventoryStubStore) {
+  if (
+    !globalThis.__revenueInventoryStubStore ||
+    globalThis.__revenueInventoryStubVersion !== STUB_CATALOG_VERSION
+  ) {
     const initialMap = new Map();
     for (const item of DEFAULT_STUB_PRODUCTS) {
       initialMap.set(String(item.productId), { ...item });
     }
     globalThis.__revenueInventoryStubStore = initialMap;
+    globalThis.__revenueInventoryStubVersion = STUB_CATALOG_VERSION;
   }
   return globalThis.__revenueInventoryStubStore;
+}
+
+/**
+ * Sumber stok barang jadi. Default `database`: stok dihitung langsung dari tabel
+ * Produksi & Pendapatan sehingga kedua siklus memakai angka yang sama dan tidak
+ * hilang ketika instance serverless berganti. `memory` hanya untuk skrip/tes isolasi.
+ */
+function usesDatabaseInventory() {
+  return process.env.REVENUE_INVENTORY_SOURCE !== "memory";
+}
+
+const QC_RELEASED_STATUS = "Dirilis QC";
+const RESERVING_SO_STATUSES = ["CONFIRMED", "PARTIALLY_DELIVERED"];
+
+async function selectAll(table, columns, apply) {
+  const supabase = getSupabaseAdmin();
+  let query = supabase.from(table).select(columns);
+  if (apply) query = apply(query);
+  const { data, error } = await query;
+  if (error) {
+    throw serviceUnavailableError(
+      `Gagal membaca stok dari tabel ${table}: ${error.message}`,
+      "INVENTORY_READ_FAILED",
+    );
+  }
+  return data ?? [];
+}
+
+/**
+ * Membangun saldo stok per produk dari database:
+ * - qtyOnHand  = batch Dirilis QC yang sudah dikonfirmasi simpan di gudang
+ *                (`penyimpanan_gudang.jumlah_tersimpan`) dikurangi barang yang sudah dikirim
+ *                (`delivery_details` pada DO yang tidak dibatalkan).
+ * - qtyReserved = sisa kuantitas SO berstatus CONFIRMED/PARTIALLY_DELIVERED yang belum dikirim.
+ * @returns {Promise<Map<string, any>>}
+ */
+async function loadDatabaseInventoryStore() {
+  const [
+    storageRows,
+    batchRows,
+    orderRows,
+    planRows,
+    bomRows,
+    deliveryOrderRows,
+    deliveryDetailRows,
+    reservingOrderRows,
+  ] = await Promise.all([
+    selectAll("penyimpanan_gudang", "id_batch, jumlah_tersimpan"),
+    selectAll("batch_produksi", "id_batch, id_order, status_mutu"),
+    selectAll("production_order", "id_order, id_rencana"),
+    selectAll("rencana_produksi", "id_rencana, id_bom"),
+    selectAll("bom", "id_bom, id_products"),
+    selectAll("delivery_orders", "do_id, so_id, delivery_status", (q) =>
+      q.neq("delivery_status", "CANCELLED"),
+    ),
+    selectAll("delivery_details", "do_id, product_id, qty_shipped"),
+    selectAll("sales_orders", "so_id", (q) =>
+      q.in("order_status", RESERVING_SO_STATUSES),
+    ),
+  ]);
+
+  const reservingSoIds = reservingOrderRows.map((row) => Number(row.so_id));
+  const reservingDetailRows =
+    reservingSoIds.length > 0
+      ? await selectAll("sales_order_details", "so_id, product_id, quantity", (q) =>
+          q.in("so_id", reservingSoIds),
+        )
+      : [];
+
+  const productByBom = new Map(bomRows.map((r) => [String(r.id_bom), Number(r.id_products)]));
+  const bomByPlan = new Map(planRows.map((r) => [String(r.id_rencana), String(r.id_bom)]));
+  const planByOrder = new Map(orderRows.map((r) => [String(r.id_order), String(r.id_rencana)]));
+  const batchById = new Map(batchRows.map((r) => [Number(r.id_batch), r]));
+
+  const store = new Map();
+  for (const item of DEFAULT_STUB_PRODUCTS) {
+    store.set(String(item.productId), {
+      ...item,
+      qtyOnHand: 0,
+      qtyReserved: 0,
+      qtyHeld: 0,
+    });
+  }
+
+  for (const row of storageRows) {
+    const batch = batchById.get(Number(row.id_batch));
+    if (!batch || batch.status_mutu !== QC_RELEASED_STATUS) continue;
+    const productId = productByBom.get(
+      String(bomByPlan.get(String(planByOrder.get(String(batch.id_order))))),
+    );
+    const record = store.get(String(productId));
+    if (record) record.qtyOnHand += Number(row.jumlah_tersimpan ?? 0);
+  }
+
+  const activeDoIds = new Map(
+    deliveryOrderRows.map((r) => [Number(r.do_id), Number(r.so_id)]),
+  );
+  /** @type {Map<string, number>} key `${soId}:${productId}` */
+  const shippedBySoProduct = new Map();
+  for (const row of deliveryDetailRows) {
+    const soId = activeDoIds.get(Number(row.do_id));
+    if (soId === undefined) continue;
+    const qty = Number(row.qty_shipped ?? 0);
+    const record = store.get(String(row.product_id));
+    if (record) record.qtyOnHand -= qty;
+    const key = `${soId}:${Number(row.product_id)}`;
+    shippedBySoProduct.set(key, (shippedBySoProduct.get(key) ?? 0) + qty);
+  }
+
+  for (const row of reservingDetailRows) {
+    const key = `${Number(row.so_id)}:${Number(row.product_id)}`;
+    const remaining = Math.max(
+      0,
+      Number(row.quantity ?? 0) - (shippedBySoProduct.get(key) ?? 0),
+    );
+    const record = store.get(String(row.product_id));
+    if (record) record.qtyReserved += remaining;
+  }
+
+  for (const record of store.values()) {
+    record.qtyOnHand = Math.max(0, record.qtyOnHand);
+  }
+  return store;
+}
+
+/**
+ * Store yang dipakai operasi stok: snapshot database (default) atau store memori (mode isolasi).
+ * Mutasi pada snapshot database tidak disimpan; saldo selalu dihitung ulang dari transaksi.
+ */
+async function loadInventoryStore() {
+  if (usesDatabaseInventory()) return loadDatabaseInventoryStore();
+  return getInventoryStubStore();
+}
+
+function toProductListItem(item) {
+  return {
+    productId: item.productId,
+    sku: item.sku,
+    productName: item.productName,
+    packSpec: item.packSpec,
+    unit: item.unit,
+    hppMinor: item.unitCostMinor,
+    unitCostMinor: item.unitCostMinor,
+    sellingPriceMinor: item.sellingPriceMinor,
+    unitPriceMinor: item.sellingPriceMinor,
+    qtyOnHand: item.qtyOnHand,
+    qtyReserved: item.qtyReserved,
+    qtyHeld: item.qtyHeld,
+    qtyAvailable: Math.max(0, item.qtyOnHand - item.qtyReserved - item.qtyHeld),
+  };
+}
+
+/**
+ * Mengembalikan daftar produk katalog Siklus Pendapatan beserta satuan, HPP, harga jual, dan stok tersedia.
+ */
+export async function listRevenueProducts() {
+  const store = await loadInventoryStore();
+  return Array.from(store.values()).map(toProductListItem);
+}
+
+/**
+ * Mengambil satu produk katalog berdasarkan `productId`.
+ * @param {number | string} productId
+ */
+export function getRevenueProductById(productId) {
+  const store = getInventoryStubStore();
+  const record = store.get(String(productId));
+  if (!record) return null;
+  return {
+    ...record,
+    hppMinor: record.unitCostMinor,
+    unitPriceMinor: record.sellingPriceMinor,
+    qtyAvailable: Math.max(
+      0,
+      record.qtyOnHand - record.qtyReserved - record.qtyHeld,
+    ),
+  };
+}
+
+/**
+ * Mengembalikan daftar master gudang pengiriman Siklus Pendapatan.
+ */
+export function listRevenueWarehouses() {
+  return [...REVENUE_WAREHOUSES];
 }
 
 /**
@@ -126,7 +363,7 @@ function computeDispatchableQtyForOrder(record, remainingSoQty) {
  */
 export async function checkStockAvailability(items) {
   assertStubModeConnected();
-  const store = getInventoryStubStore();
+  const store = await loadInventoryStore();
 
   return items.map(({ productId, quantity }) => {
     const key = String(productId);
@@ -183,7 +420,7 @@ export async function checkStockAvailability(items) {
  */
 export async function verifyDispatchableStock(items) {
   assertStubModeConnected();
-  const store = getInventoryStubStore();
+  const store = await loadInventoryStore();
 
   return items.map((item) => {
     const record = store.get(String(item.productId));
@@ -231,7 +468,7 @@ export async function verifyDispatchableStock(items) {
  */
 export async function reserveStock({ soId, items }) {
   assertStubModeConnected();
-  const store = getInventoryStubStore();
+  const store = await loadInventoryStore();
 
   for (const line of items) {
     const record = store.get(String(line.productId));
@@ -272,7 +509,7 @@ export async function reserveStock({ soId, items }) {
  */
 export async function releaseStockReservation({ items }) {
   assertStubModeConnected();
-  const store = getInventoryStubStore();
+  const store = await loadInventoryStore();
 
   return items.map((line) => {
     const record = store.get(String(line.productId));
@@ -314,7 +551,7 @@ export async function deductStockOnDispatch({
   actor,
 }) {
   assertStubModeConnected();
-  const store = getInventoryStubStore();
+  const store = await loadInventoryStore();
   const movementState = getStockMovementsStubState();
 
   // Fase 1: Kumpulkan seluruh item yang stoknya kurang sebelum melakukan mutasi apa pun
@@ -432,7 +669,7 @@ export async function bindStockMovementsToDeliveryOrder(
  * @param {number[]} movementIds
  */
 export async function rollbackStockDispatch(movementIds) {
-  if (!isStubMode()) return;
+  if (!usesDatabaseInventory() && !isStubMode()) return;
   const store = getInventoryStubStore();
   const movementState = getStockMovementsStubState();
 
@@ -440,7 +677,9 @@ export async function rollbackStockDispatch(movementIds) {
     const mov = movementState.movements.get(Number(id));
     if (!mov) continue;
 
-    const record = store.get(String(mov.productId));
+    const record = usesDatabaseInventory()
+      ? null
+      : store.get(String(mov.productId));
     if (record) {
       record.qtyOnHand += mov.quantity;
       record.qtyReserved = mov.qtyReservedBefore;
@@ -480,7 +719,7 @@ export async function listStockMovementsByDoIds(doIds) {
  */
 export async function quarantineOrRestockReturn({ items }) {
   assertStubModeConnected();
-  const store = getInventoryStubStore();
+  const store = await loadInventoryStore();
 
   for (const line of items) {
     if (!RETURN_ITEM_CLASSIFICATIONS[line.itemClassification]) {

@@ -65,6 +65,7 @@ export interface JurnalRecord {
   jenis_sumber: string | null;
   sumber_id: number | null;
   status: string | null;
+  siklus?: string | null;
   dibuat_oleh: number;
   diposting_oleh: number | null;
   tanggal_posting: string | null;
@@ -76,6 +77,11 @@ export interface JurnalDetailRecord {
   akun_id: number;
   debit: NumericValue | null;
   kredit: NumericValue | null;
+}
+
+export interface JurnalDetailEnrichedRecord extends JurnalDetailRecord {
+  akun_kode: string | null;
+  akun_nama: string | null;
 }
 
 export interface BukuPembantuRecord {
@@ -123,6 +129,7 @@ export interface BukuBesarInsert {
   saldo: string;
 }
 
+
 export interface JurnalInsert {
   no_jurnal: string;
   tanggal_jurnal: string;
@@ -130,6 +137,7 @@ export interface JurnalInsert {
   jenis_sumber: string;
   sumber_id: number;
   status: StatusJurnal;
+  siklus?: string;
   dibuat_oleh: number;
   diposting_oleh: number | null;
   tanggal_posting: string | null;
@@ -141,4 +149,22 @@ export interface ListJurnalOptions {
   tanggal_akhir?: string;
   limit: number;
   cursor?: number;
+}
+
+export interface JurnalListItem extends JurnalRecord {
+  total_debit: string;
+  total_kredit: string;
+}
+
+export interface JurnalListResult {
+  items: JurnalListItem[];
+  total: number;
+  nextCursor: number | null;
+}
+
+export interface JurnalWithDetails extends JurnalRecord {
+  total_debit: string;
+  total_kredit: string;
+  details: JurnalDetailEnrichedRecord[];
+  buku_pembantu: BukuPembantuRecord[];
 }

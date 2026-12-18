@@ -13,8 +13,8 @@ const periodeSchema = z
   .string()
   .trim()
   .regex(
-    /^(Januari|Februari|Maret|April|Mei|Juni|Juli|Agustus|September|Oktober|November|Desember) \d{4}$/,
-    "Periode harus menggunakan format Bulan Tahun yang tersedia",
+    /^(Januari|Februari|Maret|April|Mei|Juni|Juli|Agustus|September|Oktober|November|Desember) \d{4} - Week [1-4]$/,
+    "Periode harus menggunakan format Bulan Tahun - Week 1 sampai Week 4",
   );
 
 export const createRencanaSchema = z.object({

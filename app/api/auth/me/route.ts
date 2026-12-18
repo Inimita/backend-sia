@@ -2,6 +2,7 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { supabaseAdmin } from "@/lib/supabase/admin";
+import { isKeuanganEmployee } from "@/lib/auth/authorize";
 
 type DutyRelation = {
   kode_duty: string;
@@ -86,7 +87,11 @@ export async function GET() {
         .from("cycle_assignments")
         .select("id_assignment, siklus")
         .eq("id_user", user.id_user)
-        .eq("is_active", true);
+        .eq("is_active", true)
+        // Assignment terbaru lebih dulu: frontend memakai urutan ini untuk
+        // menentukan halaman awal setelah login.
+        .order("assigned_at", { ascending: false, nullsFirst: false })
+        .order("id_assignment", { ascending: false });
 
     if (assignmentError) throw assignmentError;
 
@@ -141,6 +146,8 @@ export async function GET() {
         role: role.kode_role,
         active: user.is_active,
         assignments: mappedAssignments,
+        // Pegawai departemen Keuangan boleh melihat laporan & jurnal semua siklus.
+        finance_reader: await isKeuanganEmployee(user.id_user),
       },
     });
   } catch (error) {

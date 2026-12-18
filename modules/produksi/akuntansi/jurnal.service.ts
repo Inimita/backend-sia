@@ -4,13 +4,19 @@ import {
   createJurnalProduksi,
   createJurnalProduksiDetails,
   deleteJurnalProduksi,
+  findAllAkunProduksi,
   findAkunProduksiByIds,
   findAllJurnalProduksi,
+  findJurnalProduksiDetailTotals,
   findJurnalProduksiById,
   findJurnalProduksiDetails,
+  findProductionJournalMapping,
+  findProductionJournalMappings,
+  findJurnalProduksiBySource,
   markJurnalProduksiPosted,
   replaceJurnalProduksiDetails,
   updateJurnalProduksiDraft,
+  upsertProductionJournalMappings,
 } from "./jurnal.repository";
 
 import type {
@@ -170,7 +176,216 @@ function fromCents(value: number): string {
 }
 
 export async function listJurnalProduksi(options: JurnalProduksiListOptions) {
-  return findAllJurnalProduksi(options);
+  const result = await findAllJurnalProduksi(options);
+  const details = await findJurnalProduksiDetailTotals(
+    result.items.map((item) => item.jurnal_id),
+  );
+  const totals = new Map<number, number>();
+  for (const detail of details) {
+    const journalId = Number(detail.jurnal_id);
+    totals.set(
+      journalId,
+      (totals.get(journalId) ?? 0) + Number(detail.debit ?? 0),
+    );
+  }
+  return {
+    ...result,
+    items: result.items.map((item) => ({
+      ...item,
+      total_debit: totals.get(item.jurnal_id) ?? 0,
+    })),
+  };
+}
+
+const productionJournalSources = [
+  "PRODUKSI_PEMAKAIAN_BAHAN",
+  "PRODUKSI_TKL",
+  "PRODUKSI_BOP",
+  "PRODUKSI_PENYELESAIAN",
+  "PRODUKSI_KERUGIAN_ABNORMAL",
+] as const;
+
+const productionJournalMappingSchema = z
+  .object({
+    jenis_sumber: z.enum(productionJournalSources),
+    akun_debit_id: z.number().int().positive().nullable(),
+    akun_kredit_id: z.number().int().positive().nullable(),
+  })
+  .refine(
+    (mapping) =>
+      (mapping.akun_debit_id === null && mapping.akun_kredit_id === null) ||
+      (mapping.akun_debit_id !== null &&
+        mapping.akun_kredit_id !== null &&
+        mapping.akun_debit_id !== mapping.akun_kredit_id),
+    "Pemetaan harus mengisi kedua akun berbeda atau mengosongkan keduanya.",
+  );
+
+export async function getProductionJournalConfiguration() {
+  const [accounts, mappings] = await Promise.all([
+    findAllAkunProduksi(),
+    findProductionJournalMappings(),
+  ]);
+  return { accounts, mappings };
+}
+
+export async function saveProductionJournalConfiguration(
+  input: unknown,
+  actorId: number,
+) {
+  const actor = requireActorId(actorId);
+  const parsed = z
+    .object({
+      mappings: z.array(productionJournalMappingSchema).length(
+        productionJournalSources.length,
+      ),
+    })
+    .safeParse(input);
+
+  if (!parsed.success) throw parsed.error;
+  const sourceTypes = new Set(
+    parsed.data.mappings.map((mapping) => mapping.jenis_sumber),
+  );
+  if (
+    sourceTypes.size !== productionJournalSources.length ||
+    productionJournalSources.some((source) => !sourceTypes.has(source))
+  ) {
+    throw new JurnalProduksiValidationError(
+      "Setiap jenis jurnal produksi harus memiliki tepat satu pemetaan.",
+    );
+  }
+
+  const accountIds = [
+    ...new Set(
+      parsed.data.mappings.flatMap((mapping) =>
+        [mapping.akun_debit_id, mapping.akun_kredit_id].filter(
+          (id): id is number => id !== null,
+        ),
+      ),
+    ),
+  ];
+  const accounts = await findAkunProduksiByIds(accountIds);
+  if (accounts.length !== accountIds.length) {
+    throw new JurnalProduksiValidationError(
+      "Terdapat akun COA yang tidak ditemukan.",
+    );
+  }
+
+  return upsertProductionJournalMappings(
+    parsed.data.mappings.map((mapping) => ({
+      ...mapping,
+      updated_by: actor,
+    })),
+  );
+}
+
+export async function assertProductionJournalMappingConfigured(
+  source: (typeof productionJournalSources)[number],
+) {
+  const mapping = await findProductionJournalMapping(source);
+  if (
+    !mapping ||
+    mapping.akun_debit_id === null ||
+    mapping.akun_kredit_id === null
+  ) {
+    throw new JurnalProduksiValidationError(
+      `Pemetaan akun COA untuk ${source} belum dikonfigurasi.`,
+    );
+  }
+
+  const accounts = await findAkunProduksiByIds([
+    mapping.akun_debit_id,
+    mapping.akun_kredit_id,
+  ]);
+  if (accounts.length !== 2) {
+    throw new JurnalProduksiValidationError(
+      `Akun COA untuk ${source} tidak lengkap.`,
+    );
+  }
+}
+
+export async function createAutomaticDraftJurnalProduksi(input: {
+  tanggal_jurnal: string;
+  deskripsi: string;
+  jenis_sumber: (typeof productionJournalSources)[number];
+  sumber_id: number;
+  nominal: number;
+  actor_id: number;
+}) {
+  if (!Number.isFinite(input.nominal) || input.nominal <= 0) {
+    throw new JurnalProduksiValidationError(
+      "Nominal jurnal otomatis harus lebih dari nol.",
+    );
+  }
+
+  const mapping = await findProductionJournalMapping(input.jenis_sumber);
+  if (
+    !mapping ||
+    mapping.akun_debit_id === null ||
+    mapping.akun_kredit_id === null
+  ) {
+    throw new JurnalProduksiValidationError(
+      `Pemetaan akun COA untuk ${input.jenis_sumber} belum dikonfigurasi.`,
+    );
+  }
+
+  const existing = await findJurnalProduksiBySource(
+    input.jenis_sumber,
+    input.sumber_id,
+  );
+  const journalInput: JurnalProduksiCreateInput = {
+    tanggal_jurnal: existing?.tanggal_jurnal ?? input.tanggal_jurnal,
+    deskripsi: input.deskripsi,
+    jenis_sumber: input.jenis_sumber,
+    sumber_id: input.sumber_id,
+    details: [
+      {
+        akun_id: mapping.akun_debit_id,
+        debit: input.nominal.toFixed(2),
+        kredit: "0.00",
+      },
+      {
+        akun_id: mapping.akun_kredit_id,
+        debit: "0.00",
+        kredit: input.nominal.toFixed(2),
+      },
+    ],
+  };
+
+  if (existing?.status === "Diposting") {
+    const details = await findJurnalProduksiDetails(existing.jurnal_id);
+    const expected = journalInput.details;
+    const matches =
+      details.length === expected.length &&
+      expected.every((line) =>
+        details.some(
+          (detail) =>
+            detail.akun_id === line.akun_id &&
+            toCents(detail.debit ?? "0") === toCents(line.debit) &&
+            toCents(detail.kredit ?? "0") === toCents(line.kredit),
+        ),
+      );
+    if (!matches) {
+      throw new JurnalProduksiConflictError(
+        "Jurnal otomatis sudah diposting dan tidak dapat disesuaikan dengan perubahan biaya.",
+      );
+    }
+    return { ...existing, details };
+  }
+
+  if (existing) {
+    const updated = await updateDraftJurnalProduksi(
+      existing.jurnal_id,
+      journalInput,
+    );
+    if (!updated) {
+      throw new JurnalProduksiConflictError(
+        "Jurnal otomatis berubah atau tidak lagi berstatus Draft.",
+      );
+    }
+    return getJurnalProduksiById(existing.jurnal_id);
+  }
+
+  return createDraftJurnalProduksi(journalInput, input.actor_id);
 }
 
 export async function getJurnalProduksiById(id: number) {

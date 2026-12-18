@@ -1,19 +1,25 @@
-import { writeAuditTrail } from "@/modules/siklus-pengeluaran/audit-trail/audit-trail.writer";
-import { NextRequest, NextResponse } from "next/server";
-import { ZodError } from "zod";
+
+import { NextResponse } from "next/server";
 
 import {
-  listJurnal,
-  createJurnal,
+  getJurnalById,
 } from "@/modules/siklus-pengeluaran/akuntansi/akuntansi.service";
 
 import {
   requireAuthorization,
-  requireSystemAdmin,
 } from "@/lib/auth/authorize";
 
-// GET: Mengambil daftar jurnal
-export async function GET(request: NextRequest) {
+type RouteContext = {
+  params: Promise<{
+    id: string;
+  }>;
+};
+
+// GET: Mengambil detail jurnal berdasarkan ID
+export async function GET(
+  _request: Request,
+  context: RouteContext
+) {
   try {
     const auth = await requireAuthorization("pengeluaran", "cycle:read");
 
@@ -21,92 +27,38 @@ export async function GET(request: NextRequest) {
       return auth.response;
     }
 
-    const query = Object.fromEntries(
-      request.nextUrl.searchParams.entries()
-    );
+    const { id } = await context.params;
 
-    const data = await listJurnal(query);
+    const data = await getJurnalById(id);
 
     return NextResponse.json(
       {
         success: true,
-        message: "Daftar jurnal berhasil diambil",
+        message: "Detail jurnal berhasil diambil",
         data,
       },
       { status: 200 }
     );
   } catch (error: unknown) {
-    console.error("GET JURNAL ERROR:", error);
+    if (
+      error instanceof Error &&
+      error.message === "Jurnal tidak ditemukan"
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: "Jurnal tidak ditemukan",
+        },
+        { status: 404 }
+      );
+    }
+
+    console.error("GET DETAIL JURNAL ERROR:", error);
 
     return NextResponse.json(
       {
         success: false,
-        message: "Terjadi kesalahan saat mengambil daftar jurnal",
-      },
-      { status: 500 }
-    );
-  }
-}
-
-// POST: Membuat jurnal baru
-export async function POST(request: NextRequest) {
-  try {
-    const auth = await requireSystemAdmin();
-
-    if (!auth.authorized) {
-      return auth.response;
-    }
-
-    const body = await request.json();
-
-    const data = await createJurnal(body, auth.id_user);
-
-    await writeAuditTrail({
-      nama_tabel: "jurnal",
-      rekaman_id: data.jurnal_id,
-      aksi: "CREATE",
-      actorId: auth.id_user,
-      nilai_lama: null,
-      nilai_baru: data,
-      alasan: "Pembuatan jurnal akuntansi",
-    });
-
-    return NextResponse.json(
-      {
-        success: true,
-        message: "Jurnal berhasil dibuat",
-        data,
-      },
-      { status: 201 }
-    );
-  } catch (error: unknown) {
-    if (error instanceof ZodError) {
-      return NextResponse.json(
-        {
-          success: false,
-          message: "Data jurnal tidak valid",
-          errors: error.issues,
-        },
-        { status: 400 }
-      );
-    }
-
-    if (error instanceof SyntaxError) {
-      return NextResponse.json(
-        {
-          success: false,
-          message: "Format JSON tidak valid",
-        },
-        { status: 400 }
-      );
-    }
-
-    console.error("POST JURNAL ERROR:", error);
-
-    return NextResponse.json(
-      {
-        success: false,
-        message: "Terjadi kesalahan saat membuat jurnal",
+        message: "Terjadi kesalahan saat mengambil detail jurnal",
       },
       { status: 500 }
     );

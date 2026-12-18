@@ -37,11 +37,17 @@ export interface ListPoOptions {
   cursor?: number;
 }
 
+
 export interface ApprovalInput {
-  keputusan: "Disetujui" | "Ditolak";
+  keputusan: "Disetujui" | "Perlu Revisi";
   alasan: string;
   tingkat_persetujuan?: string | null;
 }
+
+export interface ResubmitPoInput {
+  alasan: string;
+}
+
 
 export interface PoRecord {
   po_id: number;
@@ -137,7 +143,7 @@ export interface ApprovalLogInsert {
   dokumen_id: number;
   penyetuju_id: number;
   tingkat_persetujuan: string | null;
-  keputusan: "Disetujui" | "Ditolak";
+  keputusan: "Disetujui" | "Perlu Revisi" | "Diajukan Ulang";
   alasan: string;
   tanggal_keputusan: string;
 }

@@ -14,6 +14,7 @@ export async function findMrpOrders() {
             jumlah_kebutuhan,
             bahan(
               bahan_id,
+              kode_bahan,
               nama_bahan,
               satuan,
               stok_saat_ini

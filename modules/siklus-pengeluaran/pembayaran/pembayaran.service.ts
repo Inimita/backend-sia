@@ -1,4 +1,5 @@
 import * as repository from "./pembayaran.repository";
+import { createAutoJurnalForPembayaran } from "../akuntansi/akuntansi.service";
 
 import {
   createPembayaranSchema,
@@ -7,10 +8,15 @@ import {
 } from "./pembayaran.schema";
 
 import type {
+  AlokasiPembayaranEnrichedRecord,
   AlokasiPembayaranInsert,
+  AlokasiPembayaranRecord,
   CreatePembayaranInput,
   ListPembayaranOptions,
   PembayaranInsert,
+  PembayaranListResult,
+  PembayaranRecord,
+  PembayaranWithAllocations,
   StatusUtang,
   UpdateSaldoUtangInput,
 } from "./pembayaran.types";
@@ -89,17 +95,87 @@ function requirePositiveMoney(
   }
 }
 
-export async function listPembayaran(
-  rawQuery: unknown = {},
-) {
-  const options = listPembayaranQuerySchema.parse(rawQuery);
+async function enrichPayments(
+  payments: PembayaranRecord[],
+  allocations: AlokasiPembayaranRecord[],
+): Promise<PembayaranWithAllocations[]> {
+  if (payments.length === 0) {
+    return [];
+  }
 
-  return repository.findAll(
-    options as ListPembayaranOptions,
-  );
+  const debtIds = [...new Set(allocations.map((a) => a.utang_id))];
+  const debts = await repository.findDebts(debtIds);
+  const debtById = new Map(debts.map((d) => [d.utang_id, d]));
+
+  const fakturIds = [...new Set(debts.map((d) => d.faktur_id))];
+  const fakturs = await repository.findFaktursByIds(fakturIds);
+  const fakturById = new Map(fakturs.map((f) => [f.faktur_id, f]));
+
+  const pemasokIds = [...new Set(fakturs.map((f) => f.pemasok_id))];
+  const pemasoks = await repository.findPemasoksByIds(pemasokIds);
+  const pemasokById = new Map(pemasoks.map((p) => [p.pemasok_id, p]));
+
+  const allocationsByPayment = new Map<number, AlokasiPembayaranEnrichedRecord[]>();
+
+  for (const allocation of allocations) {
+    const debt = debtById.get(allocation.utang_id) ?? null;
+    const faktur = debt ? (fakturById.get(debt.faktur_id) ?? null) : null;
+    const pemasok = faktur ? (pemasokById.get(faktur.pemasok_id) ?? null) : null;
+
+    const enriched: AlokasiPembayaranEnrichedRecord = {
+      ...allocation,
+      faktur_id: debt?.faktur_id ?? null,
+      pemasok_id: faktur?.pemasok_id ?? null,
+      nomor_faktur: faktur?.nomor_faktur ?? null,
+      nama_pemasok: pemasok?.nama_pemasok ?? null,
+      status_utang: debt?.status_utang ?? null,
+    };
+
+    const list = allocationsByPayment.get(allocation.pembayaran_id) ?? [];
+    list.push(enriched);
+    allocationsByPayment.set(allocation.pembayaran_id, list);
+  }
+
+  return payments.map((payment) => ({
+    ...payment,
+    metode_pembayaran: payment.rekening_bank ? "Transfer Bank" : "-",
+    total_pembayaran: payment.jumlah_pembayaran,
+    status_pembayaran: "Tercatat",
+    allocations: allocationsByPayment.get(payment.pembayaran_id) ?? [],
+  }));
 }
 
-export async function getPembayaranById(rawId: unknown) {
+export async function listPembayaran(
+  rawQuery: unknown = {},
+): Promise<PembayaranListResult> {
+  const options = listPembayaranQuerySchema.parse(rawQuery);
+
+  const result = await repository.findAll(
+    options as ListPembayaranOptions,
+  );
+
+  if (result.items.length === 0) {
+    return {
+      items: [],
+      total: result.total,
+      nextCursor: result.nextCursor,
+    };
+  }
+
+  const paymentIds = result.items.map((item) => item.pembayaran_id);
+  const allocations = await repository.findAllocationsByPaymentIds(paymentIds);
+  const enrichedItems = await enrichPayments(result.items, allocations);
+
+  return {
+    items: enrichedItems,
+    total: result.total,
+    nextCursor: result.nextCursor,
+  };
+}
+
+export async function getPembayaranById(
+  rawId: unknown,
+): Promise<PembayaranWithAllocations> {
   const id = pembayaranIdSchema.parse(rawId);
 
   const pembayaran = await repository.findById(id);
@@ -109,11 +185,9 @@ export async function getPembayaranById(rawId: unknown) {
   }
 
   const allocations = await repository.findAllocations(id);
+  const [enriched] = await enrichPayments([pembayaran], allocations);
 
-  return {
-    ...pembayaran,
-    allocations,
-  };
+  return enriched;
 }
 
 /**
@@ -145,6 +219,13 @@ export async function createPembayaran(
   const debtIds = input.allocations.map(
     (allocation) => allocation.utang_id,
   );
+
+  const uniqueDebtIds = new Set(debtIds);
+  if (uniqueDebtIds.size !== debtIds.length) {
+    throw new Error(
+      "Satu transaksi utang hanya boleh muncul sekali dalam satu pembayaran",
+    );
+  }
 
   const debts = await repository.findDebts(debtIds);
 
@@ -229,19 +310,62 @@ export async function createPembayaran(
     );
   }
 
- const paymentInsert: Omit<
-  PembayaranInsert,
-  "no_pembayaran"
-> = {
-  tanggal_pembayaran: paymentDate,
-  jumlah_pembayaran: fromCents(totalPaymentCents),
-  rekening_bank: input.rekening_bank,
-  referensi_pembayaran:
-    input.referensi_pembayaran ?? null,
-  diotorisasi_oleh: null,
-  dibayar_oleh: validatedActorId,
-  berkas_bukti: input.berkas_bukti ?? null,
-};
+  const normalizedAllocations = input.allocations.map((allocation) => ({
+    utang_id: allocation.utang_id,
+    jumlah_alokasi: fromCents(toCents(allocation.jumlah_alokasi)),
+  }));
+
+  const atomicResult = await repository.createPaymentAtomic(
+    {
+      tanggal_pembayaran: paymentDate,
+      rekening_bank: input.rekening_bank,
+      referensi_pembayaran: input.referensi_pembayaran ?? null,
+      dibayar_oleh: validatedActorId,
+      berkas_bukti: input.berkas_bukti ?? null,
+    },
+    normalizedAllocations,
+  );
+
+  if (atomicResult.supported) {
+    await repository.setPaymentAuthorizer(
+      atomicResult.pembayaranId,
+      validatedActorId,
+    );
+    const createdPayment = await getPembayaranById(atomicResult.pembayaranId);
+    const remainingByDebt = new Map(
+      balanceUpdates.map((u) => [u.utang_id, u.jumlah_sisa_baru]),
+    );
+
+    await createAutoJurnalForPembayaran({
+      pembayaranId: createdPayment.pembayaran_id,
+      noPembayaran: createdPayment.no_pembayaran,
+      tanggalPembayaran: createdPayment.tanggal_pembayaran ?? paymentDate,
+      jumlahPembayaran: createdPayment.jumlah_pembayaran ?? fromCents(totalPaymentCents),
+      allocations: createdPayment.allocations.map((a) => ({
+        utang_id: a.utang_id,
+        pemasok_id: a.pemasok_id,
+        jumlah_alokasi: a.jumlah_alokasi,
+        sisa_baru: remainingByDebt.get(a.utang_id) ?? "0.00",
+      })),
+      actorId: validatedActorId,
+    });
+
+    return createdPayment;
+  }
+
+  const paymentInsert: Omit<
+    PembayaranInsert,
+    "no_pembayaran"
+  > = {
+    tanggal_pembayaran: paymentDate,
+    jumlah_pembayaran: fromCents(totalPaymentCents),
+    rekening_bank: input.rekening_bank,
+    referensi_pembayaran:
+      input.referensi_pembayaran ?? null,
+    diotorisasi_oleh: validatedActorId,
+    dibayar_oleh: validatedActorId,
+    berkas_bukti: input.berkas_bukti ?? null,
+  };
 
   const payment = await repository.createPayment(
     paymentInsert,
@@ -311,5 +435,24 @@ export async function createPembayaran(
     throw error;
   }
 
-  return getPembayaranById(payment.pembayaran_id);
+  const createdPayment = await getPembayaranById(payment.pembayaran_id);
+  const remainingByDebt = new Map(
+    balanceUpdates.map((u) => [u.utang_id, u.jumlah_sisa_baru]),
+  );
+
+  await createAutoJurnalForPembayaran({
+    pembayaranId: createdPayment.pembayaran_id,
+    noPembayaran: createdPayment.no_pembayaran,
+    tanggalPembayaran: createdPayment.tanggal_pembayaran ?? paymentDate,
+    jumlahPembayaran: createdPayment.jumlah_pembayaran ?? fromCents(totalPaymentCents),
+    allocations: createdPayment.allocations.map((a) => ({
+      utang_id: a.utang_id,
+      pemasok_id: a.pemasok_id,
+      jumlah_alokasi: a.jumlah_alokasi,
+      sisa_baru: remainingByDebt.get(a.utang_id) ?? "0.00",
+    })),
+    actorId: validatedActorId,
+  });
+
+  return createdPayment;
 }

@@ -1,6 +1,10 @@
+
 /**
  * Tipe data modul Faktur Pemasok.
- * Mengikuti tabel faktur_pemasok pada SQL.
+ * Mengikuti tabel:
+ * - faktur_pemasok
+ * - detail_faktur_pemasok
+ * - pemasok
  */
 
 export type NumericValue = number | string;
@@ -10,14 +14,39 @@ export type StatusPencocokanFaktur =
   | "Cocok"
   | "Ditahan";
 
+export interface CreateDetailFakturInput {
+  bahan_id: number;
+  jumlah_ditagihkan: NumericValue;
+  harga_satuan: NumericValue;
+}
+
 export interface CreateFakturPemasokInput {
   pemasok_id: number;
+  po_id: number;
   nomor_faktur: string;
   tanggal_faktur: string;
   tanggal_jatuh_tempo: string;
   subtotal: NumericValue;
   jumlah_pajak: NumericValue;
   total_faktur: NumericValue;
+  details: CreateDetailFakturInput[];
+}
+
+export interface DetailFakturPemasokRecord {
+  detail_faktur_id: number;
+  faktur_id: number;
+  bahan_id: number;
+  jumlah_ditagihkan: NumericValue;
+  harga_satuan: NumericValue;
+  subtotal: NumericValue;
+}
+
+export interface DetailFakturPemasokInsert {
+  faktur_id: number;
+  bahan_id: number;
+  jumlah_ditagihkan: string;
+  harga_satuan: string;
+  subtotal: string;
 }
 
 export interface ListFakturPemasokOptions {
@@ -32,6 +61,7 @@ export interface ListFakturPemasokOptions {
 export interface FakturPemasokRecord {
   faktur_id: number;
   pemasok_id: number;
+  po_id: number | null;
   nomor_faktur: string | null;
   tanggal_faktur: string | null;
   tanggal_jatuh_tempo: string | null;
@@ -52,6 +82,7 @@ export interface PemasokFakturRecord {
 
 export interface FakturPemasokInsert {
   pemasok_id: number;
+  po_id: number;
   nomor_faktur: string;
   tanggal_faktur: string;
   tanggal_jatuh_tempo: string;
@@ -71,6 +102,11 @@ export interface UpdateStatusPencocokanInput {
 export interface FakturPemasokWithSupplier
   extends FakturPemasokRecord {
   pemasok: PemasokFakturRecord | null;
+}
+
+export interface FakturPemasokWithDetails
+  extends FakturPemasokWithSupplier {
+  details: DetailFakturPemasokRecord[];
 }
 
 export interface FakturPemasokListResult {

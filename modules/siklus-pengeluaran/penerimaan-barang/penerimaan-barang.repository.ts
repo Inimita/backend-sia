@@ -8,6 +8,7 @@ import type {
   DetailPenerimaanRecord,
   ListPenerimaanOptions,
   PenerimaanRecord,
+  PenerimaanWithDetails,
   PoDetailPenerimaanRecord,
   PoPenerimaanRecord,
 } from "./penerimaan-barang.types";
@@ -17,12 +18,12 @@ const DETAIL_TABLE = "detail_penerimaan_barang";
 const PO_TABLE = "pesanan_pembelian";
 const PO_DETAIL_TABLE = "detail_po";
 const MATERIAL_TABLE = "bahan";
+const USER_TABLE = "users";
 
 const HEADER_COLUMNS =
-  "penerimaan_id,no_penerimaan,po_id,tanggal_penerimaan,diterima_oleh,status_qc,qc_oleh,tanggal_qc,catatan_selisih";
-
+  "penerimaan_id,no_penerimaan,po_id,tanggal_penerimaan,nomor_surat_jalan,diterima_oleh,status_qc,qc_oleh,tanggal_qc,catatan_selisih";
 const DETAIL_COLUMNS =
-  "detail_penerimaan_id,penerimaan_id,bahan_id,jumlah_dipesan,jumlah_diterima,jumlah_lolos,jumlah_ditolak";
+  "detail_penerimaan_id,penerimaan_id,bahan_id,jumlah_dipesan,jumlah_diterima,jumlah_lolos,jumlah_ditolak,nomor_batch,lokasi_penyimpanan";
 
 function throwIfError(error: unknown): void {
   if (error) {
@@ -89,13 +90,72 @@ export async function findAll(options: ListPenerimaanOptions) {
   const hasMore = rows.length > options.limit;
   const items = rows.slice(0, options.limit);
 
+  const detailsByReceipt = await Promise.all(
+    items.map(async (item) => {
+      const details = await findDetails(item.penerimaan_id);
+
+      const materials = await findMaterials(
+        details.map((detail) => detail.bahan_id),
+      );
+
+      const materialById = new Map(
+        materials.map((material) => [
+          material.bahan_id,
+          material,
+        ]),
+      );
+
+      return {
+        ...item,
+        details: details.map((detail) => ({
+          ...detail,
+          bahan: materialById.get(detail.bahan_id) ?? null,
+        })),
+      };
+    }),
+  );
+
+    const users = await findUsersByIds(
+    items
+      .map((item) => item.qc_oleh)
+      .filter((id): id is number => id !== null),
+  );
+
+  const userById = new Map(
+    users.map((user) => [user.id_user, user]),
+  );
+
+  const enrichedItems = detailsByReceipt.map((item) => ({
+    ...item,
+    qc_user: item.qc_oleh
+      ? userById.get(item.qc_oleh) ?? null
+      : null,
+  }));
+
   return {
-    items,
+    items: enrichedItems,
     total: countResult.count ?? 0,
     nextCursor: hasMore
       ? items[items.length - 1]?.penerimaan_id ?? null
       : null,
   };
+}
+
+export async function findUsersByIds(ids: number[]) {
+  const uniqueIds = [...new Set(ids.filter((id) => id > 0))];
+
+  if (uniqueIds.length === 0) {
+    return [];
+  }
+
+  const { data, error } = await supabaseAdmin
+    .from(USER_TABLE)
+    .select("id_user,nama_lengkap")
+    .in("id_user", uniqueIds);
+
+  throwIfError(error);
+
+  return data ?? [];
 }
 
 export async function findById(
@@ -207,6 +267,7 @@ export async function createHeader(
   poId: number,
   actorId: number,
   tanggalPenerimaan: string,
+  nomorSuratJalan: string | null,
   catatanSelisih: string | null,
 ): Promise<PenerimaanRecord> {
   const { data, error } = await supabaseAdmin
@@ -215,6 +276,7 @@ export async function createHeader(
       no_penerimaan: generateReceiptNumber(),
       po_id: poId,
       tanggal_penerimaan: tanggalPenerimaan,
+      nomor_surat_jalan: nomorSuratJalan,
       diterima_oleh: actorId,
       status_qc: "Menunggu QC",
       qc_oleh: null,

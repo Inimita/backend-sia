@@ -52,6 +52,7 @@ export async function POST(
       },
       { status: 200 }
     );
+  
   } catch (error: unknown) {
     if (error instanceof ZodError) {
       return NextResponse.json(
@@ -65,13 +66,25 @@ export async function POST(
     }
 
     if (error instanceof Error) {
-      if (error.message === "Jurnal tidak ditemukan") {
+      const businessErrors: Record<string, number> = {
+        "Jurnal tidak ditemukan": 404,
+        "Hanya jurnal Draft yang dapat diposting": 400,
+        "Jurnal harus memiliki minimal dua detail": 400,
+        "Jurnal transaksi utang harus memiliki buku pembantu sebelum diposting": 400,
+        "Terdapat akun jurnal yang sudah tidak tersedia": 400,
+        "Jurnal tidak seimbang dan tidak dapat diposting": 400,
+        "Jurnal tidak berhasil diposting karena statusnya telah berubah": 409,
+      };
+
+      const status = businessErrors[error.message];
+
+      if (status) {
         return NextResponse.json(
           {
             success: false,
-            message: "Jurnal tidak ditemukan",
+            message: error.message,
           },
-          { status: 404 }
+          { status }
         );
       }
 

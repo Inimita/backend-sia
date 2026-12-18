@@ -43,6 +43,8 @@ export const APPROVAL_DECISION_VALUES = Object.freeze([
   "REJECTED",
 ]);
 
+export const SO_PAYMENT_METHOD_VALUES = Object.freeze(["TUNAI", "KREDIT"]);
+
 /** Batas standar diskon tanpa otorisasi khusus Manager: 5.00% = 500 basis points */
 export const STANDARD_DISCOUNT_LIMIT_BPS = 500n;
 
@@ -181,7 +183,7 @@ const salesOrderItemInputSchema = z.strictObject(
       .int({ error: "quantity harus berupa bilangan bulat." })
       .min(1, { error: "quantity minimal 1." })
       .max(1000000000, { error: "quantity melebihi batas wajar transaksi." }),
-    unitPrice: createMinorUnitsSchema({ min: 0, label: "unitPrice" }),
+    unitPrice: createMinorUnitsSchema({ min: 0, label: "unitPrice" }).optional(),
   },
   { error: "Item Sales Order tidak valid atau memuat field yang tidak diizinkan." },
 );
@@ -204,6 +206,33 @@ export const createSalesOrderBodySchema = z
       orderChannel: z.enum(ORDER_CHANNEL_VALUES, {
         error: `orderChannel harus salah satu dari: ${ORDER_CHANNEL_VALUES.join(", ")}.`,
       }),
+      warehouseId: z
+        .union([
+          positiveEntityIdSchema("warehouseId"),
+          z
+            .string({ error: "warehouseId harus berupa angka atau kode gudang." })
+            .trim()
+            .min(1, { error: "warehouseId tidak boleh kosong." })
+            .max(50, { error: "warehouseId maksimal 50 karakter." }),
+          z.null(),
+        ])
+        .transform((val) => (val === null || val === "" ? null : String(val)))
+        .optional(),
+      warehouseName: z
+        .union([
+          z
+            .string({ error: "warehouseName harus berupa string atau null." })
+            .trim()
+            .max(120, { error: "warehouseName maksimal 120 karakter." }),
+          z.null(),
+        ])
+        .transform((val) => (val === null || val === "" ? null : val))
+        .optional(),
+      paymentMethod: z
+        .enum(SO_PAYMENT_METHOD_VALUES, {
+          error: "paymentMethod harus bernilai TUNAI atau KREDIT.",
+        })
+        .default("KREDIT"),
       customerPoNumber: z
         .union([
           z
@@ -251,7 +280,7 @@ export const createSalesOrderBodySchema = z
       }
       seenProductIds.add(item.productId);
 
-      if (item.unitPrice > 0) {
+      if (item.unitPrice === undefined || item.unitPrice > 0) {
         hasPositiveLinePrice = true;
       }
     });

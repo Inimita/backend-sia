@@ -5,9 +5,13 @@ import * as service from "@/modules/produksi/orders/orders.service";
 type Params = { params: Promise<{ id: string }> };
 
 // POST /api/produksi/orders/[id]/konfirmasi-bahan
-// Warehouse (Pengeluaran, requests:verify) confirms material availability (ACC FPBB) and handover to production.
+// PPIC (Produksi, ppic:manage) atau Gudang (Pengeluaran, requests:verify)
+// mengonfirmasi ketersediaan bahan (ACC FPBB) dan serah terima ke produksi.
 export async function POST(request: NextRequest, { params }: Params) {
-  const auth = await requireAuthorization("pengeluaran", "requests:verify");
+  let auth = await requireAuthorization("produksi", "ppic:manage");
+  if (!auth.authorized && auth.response.status !== 401) {
+    auth = await requireAuthorization("pengeluaran", "requests:verify");
+  }
   if (!auth.authorized) return auth.response;
 
   try {
@@ -22,7 +26,9 @@ export async function POST(request: NextRequest, { params }: Params) {
       { status: 200 },
     );
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Terjadi kesalahan";
+    const message = error instanceof Error
+        ? error.message
+        : (error as { message?: string } | null)?.message || "Terjadi kesalahan";
     const status = message === "Production order tidak ditemukan" ? 404 : 400;
     return NextResponse.json({ success: false, message }, { status });
   }

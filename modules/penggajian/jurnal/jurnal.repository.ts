@@ -16,6 +16,10 @@ export async function findAllJurnal(filters?: JurnalFilter) {
     .select(
       `
       *,
+      akun(
+        akun_kode,
+        akun_nama
+      ),
       penggajian(
         id_penggajian,
         bulan_periode,

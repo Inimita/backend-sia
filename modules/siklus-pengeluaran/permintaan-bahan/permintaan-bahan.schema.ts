@@ -122,7 +122,11 @@ export const verpZEAWYtiB6bJ16NuLbGCc6CZ6jJdKfb63 = z
 /**
  * Validasi ID FPBB.
  */
-export const permintaanBahanIdSchema = positiveId;
+export const permintaanBahanIdSchema = z.coerce
+  .number()
+  .int()
+  .positive("ID harus berupa bilangan bulat positif")
+  .safe();
 
 /**
  * Validasi query daftar FPBB.
@@ -131,7 +135,12 @@ export const permintaanBahanQuerySchema = z
   .object({
     status: z.string().trim().min(1).max(50).optional(),
 
-    pemohon_id: positiveId.optional(),
+    pemohon_id: z.coerce
+      .number()
+      .int()
+      .positive("ID harus berupa bilangan bulat positif")
+      .safe()
+      .optional(),
 
     limit: z.coerce.number().int().min(1).max(100).default(20),
 

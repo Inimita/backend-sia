@@ -458,3 +458,46 @@ export async function findSlipGajiByKaryawan(
   if (error) throw error;
   return data;
 }
+// ── PERSETUJUAN & PENCAIRAN ATOMIK (jurnal umum + buku besar) ─────
+
+export async function approveAndPostAccrual(payload: {
+  id_penggajian: number;
+  actor_id: number;
+  tgl_jurnal: string;
+  akun_beban_gaji_id?: number;
+  akun_utang_gaji_id?: number;
+  akun_utang_pph21_id?: number;
+  akun_utang_potongan_id?: number;
+}): Promise<number> {
+  const { data, error } = await supabaseAdmin.rpc("approve_penggajian_atomic", {
+    p_id_penggajian: payload.id_penggajian,
+    p_actor_id: payload.actor_id,
+    p_tgl_jurnal: payload.tgl_jurnal,
+    p_akun_beban_gaji: payload.akun_beban_gaji_id ?? null,
+    p_akun_utang_gaji: payload.akun_utang_gaji_id ?? null,
+    p_akun_utang_pph21: payload.akun_utang_pph21_id ?? null,
+    p_akun_utang_potongan: payload.akun_utang_potongan_id ?? null,
+  });
+
+  if (error) throw new Error(error.message);
+  return Number(data);
+}
+
+export async function payAndPostDisbursement(payload: {
+  id_penggajian: number;
+  actor_id: number;
+  tgl_bayar: string;
+  akun_utang_gaji_id?: number;
+  akun_kas_bank_id?: number;
+}): Promise<number> {
+  const { data, error } = await supabaseAdmin.rpc("pay_penggajian_atomic", {
+    p_id_penggajian: payload.id_penggajian,
+    p_actor_id: payload.actor_id,
+    p_tgl_bayar: payload.tgl_bayar,
+    p_akun_utang_gaji: payload.akun_utang_gaji_id ?? null,
+    p_akun_kas_bank: payload.akun_kas_bank_id ?? null,
+  });
+
+  if (error) throw new Error(error.message);
+  return Number(data);
+}

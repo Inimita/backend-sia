@@ -3,11 +3,13 @@
  * `stock_checks`, `credit_approvals`) <-> DTO JSON API (camelCase + IDR minor units)
  */
 
+import { getRevenueProductById } from "../../core-bridge/inventory.bridge.js";
 import {
   minorToNumericString,
   numericStringToMinor,
 } from "../../core-bridge/money.bridge.js";
 import { toUtcIsoTimestamp } from "../../lib/dates.js";
+import { getSalesOrderMetaOverlay } from "./sales-orders.repository.js";
 
 /**
  * @param {Record<string, any> | null | undefined} customerRow
@@ -39,10 +41,15 @@ export function mapEmbeddedCustomerSummary(customerRow) {
  * @param {Record<string, any>} itemRow
  */
 export function mapSalesOrderItemRowToDto(itemRow) {
+  const productId = Number(itemRow.product_id);
+  const catalogProduct = getRevenueProductById(productId);
   return {
     soDetailId: Number(itemRow.so_detail_id),
     soId: Number(itemRow.so_id),
-    productId: Number(itemRow.product_id),
+    productId,
+    sku: catalogProduct?.sku ?? null,
+    productName: catalogProduct?.productName ?? null,
+    unit: catalogProduct?.unit ?? "karton",
     quantity: Number(itemRow.quantity),
     unitPrice: numericStringToMinor(itemRow.unit_price, "unitPrice"),
     lineTotal: numericStringToMinor(itemRow.line_total, "lineTotal"),
@@ -111,6 +118,7 @@ export function mapSalesOrderSummaryRowToDto(row) {
     ? row.customers[0]
     : row.customers;
   const embeddedCustomer = mapEmbeddedCustomerSummary(embeddedCustomerRaw);
+  const overlay = getSalesOrderMetaOverlay(row.so_id);
 
   return {
     soId: Number(row.so_id),
@@ -122,6 +130,10 @@ export function mapSalesOrderSummaryRowToDto(row) {
     createdBy: row.created_by,
     soDate: row.so_date,
     orderChannel: row.order_channel,
+    warehouseId: overlay?.warehouseId ?? null,
+    warehouseName:
+      row.warehouse_name ?? overlay?.warehouseName ?? "Gudang Jadi Cimahi",
+    paymentMethod: row.payment_method ?? overlay?.paymentMethod ?? "KREDIT",
     customerPoNumber: row.customer_po_number ?? null,
     subtotal: numericStringToMinor(row.subtotal, "subtotal"),
     discountAmount: numericStringToMinor(row.discount_amount, "discountAmount"),
@@ -131,6 +143,12 @@ export function mapSalesOrderSummaryRowToDto(row) {
     version: Number(row.version),
     createdAt: toUtcIsoTimestamp(row.created_at),
     updatedAt: toUtcIsoTimestamp(row.updated_at),
+    items: Array.isArray(row.sales_order_details)
+      ? row.sales_order_details.map(mapSalesOrderItemRowToDto)
+      : [],
+    stockChecks: Array.isArray(row.stock_checks)
+      ? row.stock_checks.map(mapStockCheckRowToDto)
+      : [],
   };
 }
 
@@ -177,6 +195,8 @@ export function buildSalesOrderHeaderInsertRow({
   createdBy,
   soDate,
   orderChannel,
+  warehouseName,
+  paymentMethod,
   customerPoNumber,
   subtotalMinor,
   discountAmountMinor,
@@ -190,6 +210,8 @@ export function buildSalesOrderHeaderInsertRow({
     created_by: createdBy,
     so_date: soDate,
     order_channel: orderChannel,
+    warehouse_name: warehouseName ?? null,
+    payment_method: paymentMethod ?? "KREDIT",
     customer_po_number: customerPoNumber ?? null,
     subtotal: minorToNumericString(subtotalMinor, "subtotal"),
     discount_amount: minorToNumericString(discountAmountMinor, "discountAmount"),

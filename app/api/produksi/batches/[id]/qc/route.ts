@@ -1,6 +1,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuthorization } from "@/lib/auth/authorize";
+import { writeAuditTrail } from "@/modules/siklus-pengeluaran/audit-trail/audit-trail.writer";
 import * as service from "@/modules/produksi/batches/batches.service";
 
 type Params = { params: Promise<{ id: string }> };
@@ -19,7 +20,20 @@ export async function PATCH(request: NextRequest, { params }: Params) {
     const { id } = await params;
     const body = await request.json();
 
-    const data = await service.processQc(Number(id), body);
+    const data = await service.processQc(
+      Number(id),
+      body,
+      auth.context.id_user,
+    );
+    if (data?.jurnal_otomatis) {
+      await writeAuditTrail({
+        nama_tabel: "jurnal",
+        rekaman_id: data.jurnal_otomatis.jurnal_id,
+        aksi: "CREATE",
+        actorId: auth.context.id_user,
+        nilai_baru: data.jurnal_otomatis,
+      });
+    }
 
     let message = "Proses QC berhasil";
 
@@ -37,7 +51,9 @@ export async function PATCH(request: NextRequest, { params }: Params) {
     );
   } catch (error: unknown) {
     const message =
-      error instanceof Error ? error.message : "Terjadi kesalahan";
+      error instanceof Error
+        ? error.message
+        : (error as { message?: string } | null)?.message || "Terjadi kesalahan";
 
     const status =
       message === "Batch tidak ditemukan" ? 404 : 400;

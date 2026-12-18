@@ -6,25 +6,46 @@ import { getSupabaseAdmin } from "../../infra/supabase-admin.js";
 import { mapDatabaseError } from "../../lib/errors.js";
 import { computeSingleCustomerExposure } from "../customers/credit-exposure.js";
 
-const SO_HEADER_COLUMNS = [
-  "so_id",
-  "so_number",
-  "customer_id",
-  "created_by",
-  "so_date",
-  "order_channel",
-  "customer_po_number",
-  "subtotal",
-  "discount_amount",
-  "total_amount",
-  "order_status",
-  "credit_status",
-  "version",
-  "created_at",
-  "updated_at",
+const SO_HEADER_COLUMNS = "*";
+
+// Daftar SO ikut membawa baris barang & hasil cek stok supaya UI dapat menentukan
+// tahap berikutnya (cek stok / siap kirim) dan menampilkan produk tanpa memuat detail.
+const SO_LIST_SELECT = [
+  SO_HEADER_COLUMNS,
+  "customers(customer_id, customer_code, customer_name)",
+  "sales_order_details(so_detail_id, so_id, product_id, quantity, unit_price, line_total)",
+  "stock_checks(check_id, so_id, product_id, qty_system, qty_physical, qty_difference, availability_result, checked_by, check_datetime)",
 ].join(", ");
 
-const SO_LIST_SELECT = `${SO_HEADER_COLUMNS}, customers(customer_id, customer_code, customer_name)`;
+function getSoMetaOverlayStore() {
+  if (!globalThis.__revenueSalesOrderMetaOverlay) {
+    globalThis.__revenueSalesOrderMetaOverlay = new Map();
+  }
+  return globalThis.__revenueSalesOrderMetaOverlay;
+}
+
+export function saveSalesOrderMetaOverlay(soId, patch) {
+  const store = getSoMetaOverlayStore();
+  const key = String(soId);
+  const prev = store.get(key) ?? {};
+  store.set(key, { ...prev, ...patch });
+}
+
+export function getSalesOrderMetaOverlay(soId) {
+  return getSoMetaOverlayStore().get(String(soId)) ?? null;
+}
+
+function isMissingSoOptionalColumnError(error) {
+  if (!error) return false;
+  const code = String(error.code ?? "");
+  const msg = String(error.message ?? "").toLowerCase();
+  return (
+    code === "42703" ||
+    code === "PGRST204" ||
+    msg.includes("warehouse_name") ||
+    msg.includes("payment_method")
+  );
+}
 
 const SO_DETAIL_COLUMNS = [
   "so_detail_id",
@@ -243,7 +264,7 @@ export async function computeCustomerPriorExposure(customerId) {
 }
 
 /**
- * Menyimpan baris header `public.sales_orders`.
+ * Menyimpan baris header `public.sales_orders` (dengan fallback otomatis bila migrasi kolom opsional belum dijalankan).
  */
 export async function insertSalesOrderHeaderRow(insertRow) {
   const supabase = getSupabaseAdmin();
@@ -253,8 +274,38 @@ export async function insertSalesOrderHeaderRow(insertRow) {
     .select(SO_HEADER_COLUMNS)
     .single();
 
-  if (error) throw mapDatabaseError(error);
-  return data;
+  if (!error) {
+    saveSalesOrderMetaOverlay(data.so_id, {
+      warehouseName: insertRow.warehouse_name ?? null,
+      paymentMethod: insertRow.payment_method ?? "KREDIT",
+    });
+    return data;
+  }
+
+  if (isMissingSoOptionalColumnError(error)) {
+    const fallbackRow = { ...insertRow };
+    delete fallbackRow.warehouse_name;
+    delete fallbackRow.payment_method;
+
+    const retry = await supabase
+      .from("sales_orders")
+      .insert(fallbackRow)
+      .select(SO_HEADER_COLUMNS)
+      .single();
+
+    if (retry.error) throw mapDatabaseError(retry.error);
+    saveSalesOrderMetaOverlay(retry.data.so_id, {
+      warehouseName: insertRow.warehouse_name ?? null,
+      paymentMethod: insertRow.payment_method ?? "KREDIT",
+    });
+    return {
+      ...retry.data,
+      warehouse_name: insertRow.warehouse_name ?? null,
+      payment_method: insertRow.payment_method ?? "KREDIT",
+    };
+  }
+
+  throw mapDatabaseError(error);
 }
 
 /**

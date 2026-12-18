@@ -44,6 +44,7 @@ export interface TransaksiUtangRecord {
 export interface FakturUtangRecord {
   faktur_id: number;
   pemasok_id: number;
+  po_id: number | null;
   nomor_faktur: string | null;
   tanggal_faktur: string | null;
   tanggal_jatuh_tempo: string | null;
@@ -76,15 +77,32 @@ export interface TransaksiUtangInsert {
   dicatat_oleh: number;
 }
 
+export interface PemasokUtangRecord {
+  pemasok_id: number;
+  kode_pemasok: string | null;
+  nama_pemasok: string;
+  termin_pembayaran: string | null;
+}
+
+export interface TransaksiUtangEnrichedRecord extends TransaksiUtangRecord {
+  pemasok_id: number | null;
+  kode_pemasok: string | null;
+  nama_pemasok: string | null;
+  nomor_faktur: string | null;
+  status_pencocokan: string | null;
+  no_po: string | null;
+  pemasok: PemasokUtangRecord | null;
+  faktur: FakturUtangRecord | null;
+  pesanan_pembelian: PoUtangRecord | null;
+}
+
 export interface TransaksiUtangListResult {
-  items: TransaksiUtangRecord[];
+  items: TransaksiUtangEnrichedRecord[];
   total: number;
   nextCursor: number | null;
 }
 
 export interface TransaksiUtangWithDocuments
-  extends TransaksiUtangRecord {
-  faktur: FakturUtangRecord | null;
-  pesanan_pembelian: PoUtangRecord | null;
+  extends TransaksiUtangEnrichedRecord {
   penerimaan_barang: PenerimaanUtangRecord | null;
 }

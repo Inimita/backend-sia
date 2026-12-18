@@ -54,6 +54,38 @@ export async function listJurnalBySiklus(
   return (data ?? []) as JurnalRow[];
 }
 
+export async function listAllJurnalRows() {
+  const rows: JurnalRow[] = [];
+  for (let start = 0; ; start += 250) {
+    const { data, error } = await supabaseAdmin
+      .from("jurnal")
+      .select(JURNAL_COLUMNS)
+      .order("tanggal_jurnal", { ascending: false })
+      .order("jurnal_id", { ascending: false })
+      .range(start, start + 249);
+
+    if (error) throw error;
+    rows.push(...((data ?? []) as JurnalRow[]));
+    if (!data || data.length < 250) return rows;
+  }
+}
+
+export async function listPayrollJournalRows() {
+  const rows = [];
+  for (let start = 0; ; start += 250) {
+    const { data, error } = await supabaseAdmin
+      .from("jurnal_penggajian")
+      .select("id_jurnal,id_penggajian,akun_id,tgl_jurnal,debit,kredit,status_posting")
+      .order("tgl_jurnal", { ascending: false })
+      .order("id_jurnal", { ascending: false })
+      .range(start, start + 249);
+
+    if (error) throw error;
+    rows.push(...(data ?? []));
+    if (!data || data.length < 250) return rows;
+  }
+}
+
 export async function findJurnalById(id: number): Promise<JurnalRow | null> {
   const { data, error } = await supabaseAdmin
     .from("jurnal")
@@ -117,6 +149,24 @@ export async function createJurnalAtomic(payload: {
 
   if (error) throw new Error(error.message);
   return Number(data);
+}
+
+export async function updateJurnalDraftAtomic(payload: {
+  jurnal_id: number;
+  actor_id: number;
+  tanggal_jurnal: string;
+  deskripsi: string;
+  details: Array<{ akun_id: number; debit: string; kredit: string }>;
+}) {
+  const { error } = await supabaseAdmin.rpc("update_jurnal_draft_atomic", {
+    p_jurnal_id: payload.jurnal_id,
+    p_actor_id: payload.actor_id,
+    p_tanggal_jurnal: payload.tanggal_jurnal,
+    p_deskripsi: payload.deskripsi,
+    p_details: payload.details,
+  });
+
+  if (error) throw new Error(error.message);
 }
 
 export async function postJurnalAtomic(payload: {

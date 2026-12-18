@@ -5,6 +5,7 @@ import {
   createPoSchema,
   listPoQuerySchema,
   poIdSchema,
+  resubmitPoSchema,
 } from "./pesanan-pembelian.schema";
 
 import type {
@@ -13,6 +14,7 @@ import type {
   CreatePoInput,
   ListPoOptions,
   PoDetailInsert,
+  ResubmitPoInput,
 } from "./pesanan-pembelian.types";
 
 const MAX_NUMERIC_18_2_CENTS = BigInt(
@@ -399,9 +401,9 @@ export async function decidePo(
   );
 
   const nextStatus =
-    input.keputusan === "Disetujui"
-      ? "Disetujui"
-      : "Ditolak";
+  input.keputusan === "Disetujui"
+    ? "Disetujui"
+    : "Perlu Revisi";
 
   try {
     const updated = await repository.updateApprovalStatus(
@@ -431,6 +433,86 @@ export async function decidePo(
 
   return getPo(id);
 }
+
+
+/**
+ * Mengajukan ulang PO yang sebelumnya dikembalikan untuk revisi.
+ * Hanya pembuat PO yang boleh mengajukan ulang.
+ */
+export async function resubmitPo(
+  rawId: unknown,
+  rawInput: unknown,
+  actorId: number,
+) {
+  const validatedActorId = requireActorId(actorId);
+  const id = poIdSchema.parse(rawId);
+
+  const input = resubmitPoSchema.parse(
+    rawInput,
+  ) as ResubmitPoInput;
+
+  const current = await repository.findApprovalState(id);
+
+  if (!current) {
+    throw new Error("Pesanan pembelian tidak ditemukan");
+  }
+
+  if (current.dibuat_oleh !== validatedActorId) {
+    throw new Error(
+      "Hanya pembuat PO yang boleh mengajukan ulang",
+    );
+  }
+
+  if (current.status_persetujuan !== "Perlu Revisi") {
+    throw new Error(
+      "PO tidak berada dalam status Perlu Revisi",
+    );
+  }
+
+  const approvalLog: ApprovalLogInsert = {
+    po_id: id,
+    jenis_dokumen: "PO",
+    dokumen_id: id,
+    penyetuju_id: validatedActorId,
+    tingkat_persetujuan: "Pengajuan Ulang",
+    keputusan: "Diajukan Ulang",
+    alasan: input.alasan,
+    tanggal_keputusan: new Date().toISOString(),
+  };
+
+  const insertedLog = await repository.insertApprovalLog(
+    approvalLog,
+  );
+
+  try {
+    const updated = await repository.updateApprovalStatus(
+      id,
+      "Perlu Revisi",
+      "Menunggu Persetujuan",
+    );
+
+    if (!updated) {
+      throw new Error(
+        "Status PO telah berubah atau sudah diproses pengguna lain",
+      );
+    }
+  } catch (error) {
+    try {
+      await repository.deleteApprovalLog(
+        insertedLog.persetujuan_id,
+      );
+    } catch {
+      throw new Error(
+        "Pengajuan ulang gagal dan log persetujuan gagal dibersihkan. Perlu pemeriksaan data.",
+      );
+    }
+
+    throw error;
+  }
+
+  return getPo(id);
+}
+
 
 /**
  * Mencatat bahwa PO yang sudah disetujui telah dikirim.

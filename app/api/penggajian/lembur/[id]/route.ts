@@ -1,8 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ZodError } from "zod";
+import { requireAuthorization } from "@/lib/auth/authorize";
 import * as absensiService from "@/modules/penggajian/absensi/absensi.service";
 
 export async function GET(req: NextRequest) {
+  const auth = await requireAuthorization("penggajian", "cycle:read");
+  if (!auth.authorized) {
+    return auth.response;
+  }
+
   try {
     const { searchParams } = new URL(req.url);
     const id_karyawan = searchParams.get("id_karyawan");
@@ -21,6 +27,11 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  const auth = await requireAuthorization("penggajian", "attendance:write");
+  if (!auth.authorized) {
+    return auth.response;
+  }
+
   try {
     const body = await req.json();
     const data = await absensiService.createLembur(body);
@@ -28,7 +39,7 @@ export async function POST(req: NextRequest) {
   } catch (err: any) {
     if (err instanceof ZodError) {
       return NextResponse.json(
-        { error: "Validasi gagal", details: err.flatten() },
+        { error: `Validasi gagal: ${err.issues[0]?.path.join(".") ?? ""} ${err.issues[0]?.message ?? ""}`.trim(), details: err.flatten() },
         { status: 400 }
       );
     }
