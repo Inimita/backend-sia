@@ -50,6 +50,7 @@ export async function recordHasil(id: number, input: unknown) {
   const updated = await repository.updateProductionResult(
     id,
     validated.actual_qty,
+    validated.reject_qty,
   );
 
   const processNote = [

@@ -11,7 +11,9 @@ export async function GET() {
     const data = await service.getProducts();
     return NextResponse.json({ success: true, data });
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Terjadi kesalahan";
+    const message = error instanceof Error
+        ? error.message
+        : (error as { message?: string } | null)?.message || "Terjadi kesalahan";
     return NextResponse.json({ success: false, message }, { status: 500 });
   }
 }

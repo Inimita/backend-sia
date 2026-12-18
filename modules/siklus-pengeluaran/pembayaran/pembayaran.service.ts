@@ -327,6 +327,10 @@ export async function createPembayaran(
   );
 
   if (atomicResult.supported) {
+    await repository.setPaymentAuthorizer(
+      atomicResult.pembayaranId,
+      validatedActorId,
+    );
     const createdPayment = await getPembayaranById(atomicResult.pembayaranId);
     const remainingByDebt = new Map(
       balanceUpdates.map((u) => [u.utang_id, u.jumlah_sisa_baru]),
@@ -358,7 +362,7 @@ export async function createPembayaran(
     rekening_bank: input.rekening_bank,
     referensi_pembayaran:
       input.referensi_pembayaran ?? null,
-    diotorisasi_oleh: null,
+    diotorisasi_oleh: validatedActorId,
     dibayar_oleh: validatedActorId,
     berkas_bukti: input.berkas_bukti ?? null,
   };

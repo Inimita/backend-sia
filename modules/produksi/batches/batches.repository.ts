@@ -147,16 +147,25 @@ export async function update(
 export async function updateProductionResult(
   id: number,
   actualQuantity: number,
+  rejectQuantity = 0,
 ) {
-  const { data, error } = await supabaseAdmin
-    .from(TABLE)
-    .update({
-      actual_quantity: actualQuantity,
-      status_mutu: "Menunggu QC",
-    })
-    .eq("id_batch", id)
-    .select()
-    .single();
+  const run = (withReject: boolean) =>
+    supabaseAdmin
+      .from(TABLE)
+      .update({
+        actual_quantity: actualQuantity,
+        status_mutu: "Menunggu QC",
+        ...(withReject ? { jumlah_reject: rejectQuantity } : {}),
+      })
+      .eq("id_batch", id)
+      .select()
+      .single();
+
+  let { data, error } = await run(true);
+  // Sebelum migrasi 030 diterapkan kolom jumlah_reject belum ada: simpan tanpa kolom itu.
+  if (error && (error.code === "PGRST204" || error.code === "42703")) {
+    ({ data, error } = await run(false));
+  }
 
   if (error) throw error;
   return data;
@@ -279,11 +288,30 @@ export async function upsertBiaya(input: {
   biaya_tkl: number;
   biaya_bop: number;
 }) {
-  const { data, error } = await supabaseAdmin
+  // Tanpa constraint unik id_batch (sebelum migrasi 029) upsert onConflict ditolak
+  // Postgres, jadi cari baris yang ada lalu update atau insert.
+  const { data: existing, error: findError } = await supabaseAdmin
     .from("biaya_produksi")
-    .upsert(input, { onConflict: "id_batch" })
-    .select()
-    .single();
+    .select("id_biaya")
+    .eq("id_batch", input.id_batch)
+    .order("id_biaya", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (findError) throw findError;
+
+  const { data, error } = existing
+    ? await supabaseAdmin
+        .from("biaya_produksi")
+        .update(input)
+        .eq("id_biaya", existing.id_biaya)
+        .select()
+        .single()
+    : await supabaseAdmin
+        .from("biaya_produksi")
+        .insert(input)
+        .select()
+        .single();
 
   if (error) throw error;
   return data;

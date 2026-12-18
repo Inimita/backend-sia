@@ -13,7 +13,9 @@ export async function GET(_req: NextRequest, { params }: Params) {
     return NextResponse.json({ data }, { status: 200 });
   } catch (error: unknown) {
     const message =
-      error instanceof Error ? error.message : "Terjadi kesalahan";
+      error instanceof Error
+        ? error.message
+        : (error as { message?: string } | null)?.message || "Terjadi kesalahan";
     const status = message === "Production order tidak ditemukan" ? 404 : 500;
     return NextResponse.json({ message }, { status });
   }
@@ -32,7 +34,9 @@ export async function PATCH(request: NextRequest, { params }: Params) {
     );
   } catch (error: unknown) {
     const message =
-      error instanceof Error ? error.message : "Terjadi kesalahan";
+      error instanceof Error
+        ? error.message
+        : (error as { message?: string } | null)?.message || "Terjadi kesalahan";
     const status = message === "Production order tidak ditemukan" ? 404 : 400;
     return NextResponse.json({ message }, { status });
   }
@@ -50,7 +54,9 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
     );
   } catch (error: unknown) {
     const message =
-      error instanceof Error ? error.message : "Terjadi kesalahan";
+      error instanceof Error
+        ? error.message
+        : (error as { message?: string } | null)?.message || "Terjadi kesalahan";
     const status = message === "Production order tidak ditemukan" ? 404 : 500;
     return NextResponse.json({ message }, { status });
   }

@@ -10,7 +10,9 @@ export async function GET() {
     return NextResponse.json({ data }, { status: 200 });
   } catch (error: unknown) {
     const message =
-      error instanceof Error ? error.message : "Terjadi kesalahan";
+      error instanceof Error
+        ? error.message
+        : (error as { message?: string } | null)?.message || "Terjadi kesalahan";
     return NextResponse.json({ message }, { status: 500 });
   }
 }
@@ -27,7 +29,9 @@ export async function POST(request: NextRequest) {
     );
   } catch (error: unknown) {
     const message =
-      error instanceof Error ? error.message : "Terjadi kesalahan";
+      error instanceof Error
+        ? error.message
+        : (error as { message?: string } | null)?.message || "Terjadi kesalahan";
     return NextResponse.json({ message }, { status: 400 });
   }
 }

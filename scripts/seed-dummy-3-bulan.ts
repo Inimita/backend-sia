@@ -57,6 +57,7 @@ import {
 
 // Katalog & stok produk pendapatan berjalan di mode stub, sama seperti di Vercel.
 process.env.REVENUE_USE_CORE_STUBS ??= "true";
+process.env.REVENUE_INVENTORY_SOURCE ??= "memory"; // katalog stukas diatur di memori skrip
 
 const TAHUN = 2026;
 const BULAN = [9, 10, 11] as const;
