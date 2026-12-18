@@ -370,13 +370,25 @@ export async function isKeuanganEmployee(idUser: number): Promise<boolean> {
   return nama === KEUANGAN_DEPARTEMEN;
 }
 
+const MANAGER_APPROVER_ROLE = "MANAGER_APPROVER";
+
+// Pembaca laporan lintas siklus (hanya MELIHAT): pegawai departemen Keuangan dan
+// seluruh Manager, untuk monitoring & rekonsiliasi. Posting tetap per siklus.
+export async function isReportReader(
+  idUser: number,
+  kodeRole: string,
+): Promise<boolean> {
+  if (kodeRole === MANAGER_APPROVER_ROLE) return true;
+  return isKeuanganEmployee(idUser);
+}
+
 // Laporan & jurnal seluruh siklus dapat dibaca semua Finance: Finance Staff,
-// Manager Finance (pajak), dan seluruh pegawai departemen Keuangan.
+// Manager Finance (pajak), pegawai departemen Keuangan, dan seluruh Manager.
 export async function requireFinanceAccess(): Promise<FinanceGuardResult> {
   const result = await resolveActiveUserWithRole();
   if (!result.authorized) return result;
   if (await isFinanceUser(result)) return result;
-  if (await isKeuanganEmployee(result.id_user)) return result;
+  if (await isReportReader(result.id_user, result.kode_role)) return result;
   return forbidden("Laporan dan jurnal hanya dapat dilihat oleh Finance.");
 }
 
