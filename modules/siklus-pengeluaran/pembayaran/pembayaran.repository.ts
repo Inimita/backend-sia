@@ -283,6 +283,23 @@ export async function createPayment(
   return data as unknown as PembayaranRecord;
 }
 
+/**
+ * Mencatat siapa yang mengotorisasi pembayaran. Pembayaran hanya bisa dibuat oleh
+ * pemegang duty payments:write, sehingga pembuatnya sekaligus otorisator yang tercatat.
+ */
+export async function setPaymentAuthorizer(
+  pembayaranId: number,
+  authorizerId: number,
+): Promise<void> {
+  const { error } = await supabaseAdmin
+    .from(PEMBAYARAN_TABLE)
+    .update({ diotorisasi_oleh: authorizerId })
+    .eq("pembayaran_id", pembayaranId)
+    .is("diotorisasi_oleh", null);
+
+  throwIfError(error);
+}
+
 export async function createAllocations(
   rows: AlokasiPembayaranInsert[],
 ): Promise<AlokasiPembayaranRecord[]> {
