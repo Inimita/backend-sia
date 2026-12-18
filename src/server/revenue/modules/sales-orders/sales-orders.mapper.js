@@ -143,6 +143,12 @@ export function mapSalesOrderSummaryRowToDto(row) {
     version: Number(row.version),
     createdAt: toUtcIsoTimestamp(row.created_at),
     updatedAt: toUtcIsoTimestamp(row.updated_at),
+    items: Array.isArray(row.sales_order_details)
+      ? row.sales_order_details.map(mapSalesOrderItemRowToDto)
+      : [],
+    stockChecks: Array.isArray(row.stock_checks)
+      ? row.stock_checks.map(mapStockCheckRowToDto)
+      : [],
   };
 }
 

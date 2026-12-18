@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
-import { requireFinanceStaff } from "@/lib/auth/authorize";
+import { requireFinanceAccess } from "@/lib/auth/authorize";
 import { listAkun } from "@/modules/akuntansi/akuntansi.service";
 
 export async function GET() {
   try {
-    const auth = await requireFinanceStaff();
+    const auth = await requireFinanceAccess();
     if (!auth.authorized) {
       return auth.response;
     }

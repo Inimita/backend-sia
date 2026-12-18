@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { requireFinanceStaff } from "@/lib/auth/authorize";
+import { requireFinanceAccess } from "@/lib/auth/authorize";
 import {
   AkuntansiError,
   listFinanceJournals,
@@ -8,7 +8,7 @@ import { ensureRevenueSeedJournals } from "@/src/server/revenue/adapters/core-tr
 
 export async function GET() {
   try {
-    const auth = await requireFinanceStaff();
+    const auth = await requireFinanceAccess();
     if (!auth.authorized) {
       return auth.response;
     }

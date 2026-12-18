@@ -8,7 +8,14 @@ import { computeSingleCustomerExposure } from "../customers/credit-exposure.js";
 
 const SO_HEADER_COLUMNS = "*";
 
-const SO_LIST_SELECT = `${SO_HEADER_COLUMNS}, customers(customer_id, customer_code, customer_name)`;
+// Daftar SO ikut membawa baris barang & hasil cek stok supaya UI dapat menentukan
+// tahap berikutnya (cek stok / siap kirim) dan menampilkan produk tanpa memuat detail.
+const SO_LIST_SELECT = [
+  SO_HEADER_COLUMNS,
+  "customers(customer_id, customer_code, customer_name)",
+  "sales_order_details(so_detail_id, so_id, product_id, quantity, unit_price, line_total)",
+  "stock_checks(check_id, so_id, product_id, qty_system, qty_physical, qty_difference, availability_result, checked_by, check_datetime)",
+].join(", ");
 
 function getSoMetaOverlayStore() {
   if (!globalThis.__revenueSalesOrderMetaOverlay) {

@@ -36,7 +36,9 @@ export async function POST(request: NextRequest) {
     }
 
     const message =
-      error instanceof Error ? error.message : ((error as { message?: string } | null)?.message ?? "Terjadi kesalahan");
+      error instanceof Error
+        ? error.message
+        : (error as { message?: string } | null)?.message || "Terjadi kesalahan";
     return NextResponse.json(
       {
         success: false,

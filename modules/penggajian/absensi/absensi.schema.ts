@@ -58,3 +58,11 @@ export const verifyRekapSchema = z.object({
   tahun: z.number().int().min(2000).max(2100),
   status_verifikasi: z.enum(["Terverifikasi", "Ditolak"]),
 });
+
+// Pengisian otomatis rekap absensi & lembur seluruh karyawan aktif.
+export const autoRekapSchema = z.object({
+  bulan: z.number().int().min(1).max(12),
+  tahun: z.number().int().min(2000).max(2100),
+  jam_per_hari: z.number().positive().max(12).default(8),
+  shift_kerja: z.string().min(1).default("Pagi"),
+});

@@ -189,6 +189,23 @@ export async function createSalesOrder(rawBody, actor, idempotencyKey = null) {
     );
   }
 
+  // 2b. Tolak SO yang melebihi stok bebas gudang barang jadi agar tidak ada pesanan
+  // yang pasti tidak dapat dipenuhi (stok berasal dari batch Produksi yang sudah disimpan).
+  const shortItems = stockResults.filter(
+    (res) => res.availabilityResult !== "AVAILABLE",
+  );
+  if (shortItems.length > 0) {
+    const details = shortItems.map((res) => {
+      const name = getRevenueProductById(res.productId)?.productName ?? `Produk #${res.productId}`;
+      return `${name}: diminta ${res.requestedQty}, tersedia ${res.qtyAvailable} karton.`;
+    });
+    throw unprocessableError(
+      `Stok barang jadi tidak mencukupi. ${details.join(" ")}`,
+      "INSUFFICIENT_STOCK",
+      { items: details },
+    );
+  }
+
   // 3. Kunci harga satuan ke harga jual katalog produk & kalkulasi deterministik via money.bridge.js
   const normalizedItems = input.items.map((item) => {
     const catalogProduct = getRevenueProductById(item.productId);
@@ -242,10 +259,10 @@ export async function createSalesOrder(rawBody, actor, idempotencyKey = null) {
     projectedExposureMinor,
   );
 
+  // Setiap penjualan kredit wajib disetujui manajer (sales_orders:approve);
+  // eksposur & sisa plafon dicatat di creditApproval sebagai bahan keputusan.
   const needsCreditApproval =
-    paymentMethod === "KREDIT" &&
-    totalAmountMinor > 0 &&
-    projectedExposureMinor > customerCreditLimitMinor;
+    paymentMethod === "KREDIT" && totalAmountMinor > 0;
 
   const initialCreditStatus = needsCreditApproval ? "PENDING" : "NOT_REQUIRED";
   const initialOrderStatus =

@@ -1,5 +1,6 @@
 import * as repository from "./absensi.repository";
 import {
+  autoRekapSchema,
   createAbsensiSchema,
   verifyAbsensiSchema,
   createCutiSchema,
@@ -208,4 +209,79 @@ export async function verifyRekapBulanan(input: unknown) {
   );
 
   return { absensi: absensi.length, lembur: lembur.length, status_verifikasi: v.status_verifikasi };
+}
+
+
+/**
+ * Absensi & lembur otomatis: setiap karyawan aktif diberi jam kerja standar
+ * (hari kerja Senin–Jumat × jam per hari). Lembur memakai SPKL yang sudah
+ * tercatat pada periode tersebut, bila ada. Rekap yang sudah diverifikasi
+ * tidak disentuh.
+ */
+export async function autoRekapBulanan(input: unknown) {
+  const v = autoRekapSchema.parse(input);
+  const { start, end, last } = periodeRange(v.bulan, v.tahun);
+
+  let hariKerja = 0;
+  for (let d = 1; d <= last; d += 1) {
+    const day = new Date(Date.UTC(v.tahun, v.bulan - 1, d)).getUTCDay();
+    if (day >= 1 && day <= 5) hariKerja += 1;
+  }
+  const jamKerjaStandar = hariKerja * v.jam_per_hari;
+
+  const karyawan = await repository.findKaryawanAktif();
+  const hasil: { id_karyawan: number; nama: string; jam_kerja: number; jam_lembur: number }[] = [];
+  const dilewati: { id_karyawan: number; nama: string; alasan: string }[] = [];
+
+  for (const k of karyawan) {
+    const id = Number(k.id_karyawan);
+    const nama = String(k.nama_karyawan ?? `Karyawan #${id}`);
+    if (k.tanggal_masuk && String(k.tanggal_masuk) > end) {
+      dilewati.push({ id_karyawan: id, nama, alasan: "Belum masuk kerja pada periode ini" });
+      continue;
+    }
+    const [absensiLama, lemburLama] = await Promise.all([
+      repository.findAbsensiPeriode(id, start, end),
+      repository.findLemburPeriode(id, start, end),
+    ]);
+    if (absensiLama.some((a) => a.status_verifikasi === "Terverifikasi")) {
+      dilewati.push({ id_karyawan: id, nama, alasan: "Absensi sudah diverifikasi" });
+      continue;
+    }
+    if (lemburLama.some((l) => l.status_persetujuan === "Disetujui")) {
+      dilewati.push({ id_karyawan: id, nama, alasan: "Lembur sudah disetujui" });
+      continue;
+    }
+    const jamLembur = lemburLama.reduce(
+      (sum, l) => sum + Number(l.durasi_jam ?? 0),
+      0,
+    );
+    try {
+      await saveRekapBulanan({
+        id_karyawan: id,
+        bulan: v.bulan,
+        tahun: v.tahun,
+        jam_kerja: jamKerjaStandar,
+        jam_lembur: Math.min(jamLembur, 120),
+        jam_per_hari: v.jam_per_hari,
+        shift_kerja: v.shift_kerja,
+      });
+      hasil.push({ id_karyawan: id, nama, jam_kerja: jamKerjaStandar, jam_lembur: jamLembur });
+    } catch (error) {
+      dilewati.push({
+        id_karyawan: id,
+        nama,
+        alasan: error instanceof Error ? error.message : "Gagal menyimpan",
+      });
+    }
+  }
+
+  return {
+    bulan: v.bulan,
+    tahun: v.tahun,
+    hari_kerja: hariKerja,
+    jam_kerja_standar: jamKerjaStandar,
+    tersimpan: hasil,
+    dilewati,
+  };
 }

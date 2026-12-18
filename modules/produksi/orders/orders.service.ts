@@ -18,9 +18,18 @@ export async function createOrder(input: unknown) {
   const rencana = await repository.findRencanaById(validated.id_rencana);
   if (!rencana) throw new Error("Rencana produksi tidak ditemukan");
 
+  // Order tanpa tanggal sebelumnya ditampilkan memakai periode rencana (mis. "Nov 2026")
+  // walau dibuat Desember. Isi tanggal order dengan hari ini (WIB) bila kosong.
+  const tanggalOrder =
+    validated.tanggal_order ||
+    new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta" }).format(new Date());
+
   return repository.create({
     ...validated,
-    mps_code: generateMpsCode(rencana.periode, validated.id_order),
+    tanggal_order: tanggalOrder,
+    mps_code:
+      validated.mps_code ??
+      generateMpsCode(rencana.periode, validated.id_order),
   });
 }
 

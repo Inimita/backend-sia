@@ -20,7 +20,9 @@ export async function PATCH(request: NextRequest, { params }: Params) {
     );
   } catch (error: unknown) {
     const message =
-      error instanceof Error ? error.message : ((error as { message?: string } | null)?.message ?? "Terjadi kesalahan");
+      error instanceof Error
+        ? error.message
+        : (error as { message?: string } | null)?.message || "Terjadi kesalahan";
     const status = message === "Batch tidak ditemukan" ? 404 : 400;
     return NextResponse.json({ message }, { status });
   }
