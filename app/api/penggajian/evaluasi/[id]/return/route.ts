@@ -35,7 +35,7 @@ export async function POST(
   } catch (err: unknown) {
     if (err instanceof ZodError) {
       return NextResponse.json(
-        { error: "Validasi gagal", details: err.flatten() },
+        { error: `Validasi gagal: ${err.issues[0]?.path.join(".") ?? ""} ${err.issues[0]?.message ?? ""}`.trim(), details: err.flatten() },
         { status: 400 }
       );
     }

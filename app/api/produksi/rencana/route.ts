@@ -27,7 +27,7 @@ export async function GET() {
     });
   } catch (error) {
     const message =
-      error instanceof Error ? error.message : "Terjadi kesalahan";
+      error instanceof Error ? error.message : ((error as { message?: string } | null)?.message ?? "Terjadi kesalahan");
 
     return NextResponse.json(
       { success: false, message },
@@ -89,7 +89,7 @@ export async function POST(request: NextRequest) {
     }
 
     const message =
-      error instanceof Error ? error.message : "Terjadi kesalahan";
+      error instanceof Error ? error.message : ((error as { message?: string } | null)?.message ?? "Terjadi kesalahan");
 
     return NextResponse.json(
       { success: false, code: "CREATE_PLAN_FAILED", message },

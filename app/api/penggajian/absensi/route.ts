@@ -28,7 +28,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ data }, { status: 200 });
   } catch (err: unknown) {
     const message =
-      err instanceof Error ? err.message : "Gagal mengambil data absensi";
+      err instanceof Error ? err.message : ((err as { message?: string } | null)?.message ?? "Gagal mengambil data absensi");
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }
@@ -46,12 +46,12 @@ export async function POST(req: NextRequest) {
   } catch (err: unknown) {
     if (err instanceof ZodError) {
       return NextResponse.json(
-        { error: "Validasi gagal", details: err.flatten() },
+        { error: `Validasi gagal: ${err.issues[0]?.path.join(".") ?? ""} ${err.issues[0]?.message ?? ""}`.trim(), details: err.flatten() },
         { status: 400 }
       );
     }
     const message =
-      err instanceof Error ? err.message : "Gagal mencatat absensi";
+      err instanceof Error ? err.message : ((err as { message?: string } | null)?.message ?? "Gagal mencatat absensi");
     return NextResponse.json({ error: message }, { status: 400 });
   }
 }

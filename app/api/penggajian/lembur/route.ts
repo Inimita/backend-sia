@@ -16,7 +16,7 @@ export async function GET(req: NextRequest) {
     );
     return NextResponse.json({ data }, { status: 200 });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Gagal mengambil data lembur";
+    const message = err instanceof Error ? err.message : ((err as { message?: string } | null)?.message ?? "Gagal mengambil data lembur");
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }

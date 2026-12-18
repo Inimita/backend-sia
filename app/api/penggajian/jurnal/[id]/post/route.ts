@@ -22,7 +22,7 @@ export async function PATCH(
     return NextResponse.json({ data }, { status: 200 });
   } catch (err: unknown) {
     const message =
-      err instanceof Error ? err.message : "Gagal memposting jurnal";
+      err instanceof Error ? err.message : ((err as { message?: string } | null)?.message ?? "Gagal memposting jurnal");
     return NextResponse.json({ error: message }, { status: 400 });
   }
 }

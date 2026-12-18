@@ -25,12 +25,12 @@ export async function PATCH(
   } catch (err: unknown) {
     if (err instanceof ZodError) {
       return NextResponse.json(
-        { error: "Validasi gagal", details: err.flatten() },
+        { error: `Validasi gagal: ${err.issues[0]?.path.join(".") ?? ""} ${err.issues[0]?.message ?? ""}`.trim(), details: err.flatten() },
         { status: 400 }
       );
     }
     const message =
-      err instanceof Error ? err.message : "Gagal memverifikasi absensi";
+      err instanceof Error ? err.message : ((err as { message?: string } | null)?.message ?? "Gagal memverifikasi absensi");
     return NextResponse.json({ error: message }, { status: 400 });
   }
 }
