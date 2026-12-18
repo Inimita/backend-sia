@@ -8,7 +8,7 @@ import {
 } from "@/modules/siklus-pengeluaran/akuntansi/akuntansi.service";
 
 import {
-  requireSystemAdmin,
+  requireCycleFinanceStaff,
 } from "@/lib/auth/authorize";
 
 type RouteContext = {
@@ -23,7 +23,8 @@ export async function POST(
   context: RouteContext
 ) {
   try {
-    const auth = await requireSystemAdmin();
+    // Finance Staff yang ditugaskan di siklus Pengeluaran memposting jurnalnya sendiri.
+    const auth = await requireCycleFinanceStaff("pengeluaran");
 
     if (!auth.authorized) {
       return auth.response;
@@ -32,13 +33,13 @@ export async function POST(
     const { id } = await context.params;
 
     const nilaiLama = await getJurnalById(id);
-    const data = await postJurnal(id, auth.id_user);
+    const data = await postJurnal(id, auth.context.id_user);
 
     await writeAuditTrail({
       nama_tabel: "jurnal",
       rekaman_id: data.jurnal_id,
       aksi: "UPDATE",
-      actorId: auth.id_user,
+      actorId: auth.context.id_user,
       nilai_lama: nilaiLama,
       nilai_baru: data,
       alasan: "Posting jurnal akuntansi",
