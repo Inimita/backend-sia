@@ -247,3 +247,169 @@ export async function tutupPeriodeAtomic(payload: {
     closing_jurnal_id: row.closing_jurnal_id === null ? null : Number(row.closing_jurnal_id),
   };
 }
+
+// ── REKONSILIASI BANK (migrasi 034) ───────────────────────
+// Tabel milik modul akuntansi pusat; terpisah dari reconciliations milik Pendapatan.
+
+export interface RekonsiliasiBankRow {
+  id_rekonsiliasi: number;
+  akun_id: number;
+  periode_awal: string;
+  periode_akhir: string;
+  saldo_rekening_koran: number | string;
+  saldo_buku_besar: number | string;
+  selisih: number | string;
+  status: "DRAFT" | "SESUAI" | "DISESUAIKAN";
+  catatan: string | null;
+  dibuat_oleh: number | null;
+  disetujui_oleh: number | null;
+  disetujui_at: string | null;
+  created_at: string;
+}
+
+export interface RekonsiliasiBankItemRow {
+  id_item: number;
+  id_rekonsiliasi: number;
+  tanggal: string;
+  deskripsi: string;
+  referensi_bank: string | null;
+  nominal: number | string;
+  arah: "MASUK" | "KELUAR";
+  status_cocok: "COCOK" | "BELUM_COCOK" | "PERLU_PENYESUAIAN";
+  jurnal_detail_id: number | null;
+}
+
+const REKON_COLUMNS =
+  "id_rekonsiliasi,akun_id,periode_awal,periode_akhir,saldo_rekening_koran,saldo_buku_besar,selisih,status,catatan,dibuat_oleh,disetujui_oleh,disetujui_at,created_at";
+const REKON_ITEM_COLUMNS =
+  "id_item,id_rekonsiliasi,tanggal,deskripsi,referensi_bank,nominal,arah,status_cocok,jurnal_detail_id";
+
+export async function listRekonsiliasiBank(): Promise<RekonsiliasiBankRow[]> {
+  const { data, error } = await supabaseAdmin
+    .from("rekonsiliasi_bank")
+    .select(REKON_COLUMNS)
+    .order("created_at", { ascending: false })
+    .order("id_rekonsiliasi", { ascending: false });
+  if (error) throw error;
+  return (data ?? []) as RekonsiliasiBankRow[];
+}
+
+export async function findRekonsiliasiBank(id: number): Promise<RekonsiliasiBankRow | null> {
+  const { data, error } = await supabaseAdmin
+    .from("rekonsiliasi_bank")
+    .select(REKON_COLUMNS)
+    .eq("id_rekonsiliasi", id)
+    .maybeSingle();
+  if (error) throw error;
+  return data as RekonsiliasiBankRow | null;
+}
+
+export async function listRekonsiliasiItems(
+  idRekonsiliasi?: number,
+): Promise<RekonsiliasiBankItemRow[]> {
+  const rows: RekonsiliasiBankItemRow[] = [];
+  for (let start = 0; ; start += 500) {
+    let query = supabaseAdmin
+      .from("rekonsiliasi_bank_item")
+      .select(REKON_ITEM_COLUMNS)
+      .order("tanggal", { ascending: true })
+      .order("id_item", { ascending: true })
+      .range(start, start + 499);
+    if (idRekonsiliasi !== undefined) query = query.eq("id_rekonsiliasi", idRekonsiliasi);
+    const { data, error } = await query;
+    if (error) throw error;
+    rows.push(...((data ?? []) as RekonsiliasiBankItemRow[]));
+    if (!data || data.length < 500) return rows;
+  }
+}
+
+export async function findRekonsiliasiItem(idItem: number): Promise<RekonsiliasiBankItemRow | null> {
+  const { data, error } = await supabaseAdmin
+    .from("rekonsiliasi_bank_item")
+    .select(REKON_ITEM_COLUMNS)
+    .eq("id_item", idItem)
+    .maybeSingle();
+  if (error) throw error;
+  return data as RekonsiliasiBankItemRow | null;
+}
+
+export async function insertRekonsiliasiBank(row: {
+  akun_id: number;
+  periode_awal: string;
+  periode_akhir: string;
+  saldo_rekening_koran: string;
+  saldo_buku_besar: string;
+  selisih: string;
+  catatan: string | null;
+  dibuat_oleh: number;
+}): Promise<number> {
+  const { data, error } = await supabaseAdmin
+    .from("rekonsiliasi_bank")
+    .insert(row)
+    .select("id_rekonsiliasi")
+    .single();
+  if (error) throw error;
+  return Number(data.id_rekonsiliasi);
+}
+
+/** Hanya dipakai untuk membatalkan header yang itemnya gagal tersimpan (sesi belum pernah ada). */
+export async function discardIncompleteRekonsiliasi(id: number) {
+  const { error } = await supabaseAdmin
+    .from("rekonsiliasi_bank")
+    .delete()
+    .eq("id_rekonsiliasi", id)
+    .eq("status", "DRAFT");
+  if (error) throw error;
+}
+
+export async function insertRekonsiliasiItems(
+  items: Array<Omit<RekonsiliasiBankItemRow, "id_item" | "nominal"> & { nominal: string }>,
+) {
+  if (items.length === 0) return;
+  const { error } = await supabaseAdmin.from("rekonsiliasi_bank_item").insert(items);
+  if (error) throw error;
+}
+
+/** Mengembalikan false bila item tidak ditemukan. Status sesi diperiksa service. */
+export async function updateRekonsiliasiItem(
+  idItem: number,
+  patch: Partial<Pick<RekonsiliasiBankItemRow, "jurnal_detail_id" | "status_cocok">>,
+): Promise<boolean> {
+  const { data, error } = await supabaseAdmin
+    .from("rekonsiliasi_bank_item")
+    .update(patch)
+    .eq("id_item", idItem)
+    .select("id_item");
+  if (error) throw error;
+  return Array.isArray(data) && data.length > 0;
+}
+
+export async function updateRekonsiliasiHeader(
+  id: number,
+  patch: Partial<Omit<RekonsiliasiBankRow, "id_rekonsiliasi" | "created_at">>,
+  options: { onlyIfDraft?: boolean } = {},
+): Promise<boolean> {
+  let query = supabaseAdmin.from("rekonsiliasi_bank").update(patch).eq("id_rekonsiliasi", id);
+  if (options.onlyIfDraft) query = query.eq("status", "DRAFT");
+  const { data, error } = await query.select("id_rekonsiliasi");
+  if (error) throw error;
+  return Array.isArray(data) && data.length > 0;
+}
+
+export async function catatPenyesuaianBankAtomic(payload: {
+  id_item: number;
+  actor_id: number;
+  deskripsi: string | null;
+}): Promise<{ jurnal_id: number; jurnal_detail_id: number }> {
+  const { data, error } = await supabaseAdmin.rpc("catat_penyesuaian_bank", {
+    p_id_item: payload.id_item,
+    p_actor_id: payload.actor_id,
+    p_deskripsi: payload.deskripsi,
+  });
+  if (error) throw new Error(error.message);
+  const row = (Array.isArray(data) ? data[0] : data) as
+    | { jurnal_id: number; jurnal_detail_id: number }
+    | undefined;
+  if (!row) throw new Error("Penyesuaian bank tidak mengembalikan hasil");
+  return { jurnal_id: Number(row.jurnal_id), jurnal_detail_id: Number(row.jurnal_detail_id) };
+}

@@ -664,3 +664,12 @@ export {
   LaporanKeuanganError,
 } from "./laporan-keuangan.service";
 export { closeAccountingPeriod, listAccountingPeriods } from "./periode-akuntansi.service";
+export {
+  adjustBankReconciliationItem,
+  createBankReconciliation,
+  finalizeBankReconciliation,
+  getBankReconciliation,
+  listBankReconciliations,
+  matchBankReconciliationItem,
+  RekonsiliasiBankError,
+} from "./rekonsiliasi-bank.service";
