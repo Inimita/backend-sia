@@ -182,3 +182,68 @@ export async function postJurnalAtomic(payload: {
 
   if (error) throw new Error(error.message);
 }
+
+// ── PERIODE AKUNTANSI (migrasi 033) ───────────────────────
+
+export interface PeriodeAkuntansiRow {
+  id_periode: number;
+  tahun: number;
+  bulan: number;
+  status: "TERBUKA" | "DITUTUP";
+  closed_by: number | null;
+  closed_at: string | null;
+  closing_jurnal_id: number | null;
+  catatan: string | null;
+}
+
+const PERIODE_COLUMNS =
+  "id_periode,tahun,bulan,status,closed_by,closed_at,closing_jurnal_id,catatan";
+
+export async function listPeriodeAkuntansi(): Promise<PeriodeAkuntansiRow[]> {
+  const { data, error } = await supabaseAdmin
+    .from("periode_akuntansi")
+    .select(PERIODE_COLUMNS)
+    .order("tahun", { ascending: false })
+    .order("bulan", { ascending: false });
+  if (error) throw error;
+  return (data ?? []) as PeriodeAkuntansiRow[];
+}
+
+export async function findPeriodeAkuntansi(
+  tahun: number,
+  bulan: number,
+): Promise<PeriodeAkuntansiRow | null> {
+  const { data, error } = await supabaseAdmin
+    .from("periode_akuntansi")
+    .select(PERIODE_COLUMNS)
+    .eq("tahun", tahun)
+    .eq("bulan", bulan)
+    .maybeSingle();
+  if (error) throw error;
+  return data as PeriodeAkuntansiRow | null;
+}
+
+export async function tutupPeriodeAtomic(payload: {
+  tahun: number;
+  bulan: number;
+  actor_id: number;
+  details: Array<{ akun_id: number; debit: string; kredit: string }>;
+  catatan: string | null;
+}): Promise<{ id_periode: number; closing_jurnal_id: number | null }> {
+  const { data, error } = await supabaseAdmin.rpc("tutup_periode_akuntansi", {
+    p_tahun: payload.tahun,
+    p_bulan: payload.bulan,
+    p_actor_id: payload.actor_id,
+    p_details: payload.details,
+    p_catatan: payload.catatan,
+  });
+  if (error) throw new Error(error.message);
+  const row = (Array.isArray(data) ? data[0] : data) as
+    | { id_periode: number; closing_jurnal_id: number | null }
+    | undefined;
+  if (!row) throw new Error("Tutup buku tidak mengembalikan hasil");
+  return {
+    id_periode: Number(row.id_periode),
+    closing_jurnal_id: row.closing_jurnal_id === null ? null : Number(row.closing_jurnal_id),
+  };
+}

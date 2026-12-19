@@ -392,6 +392,17 @@ export async function requireFinanceAccess(): Promise<FinanceGuardResult> {
   return forbidden("Laporan dan jurnal hanya dapat dilihat oleh Finance.");
 }
 
+// Manager Finance: role MANAGER_APPROVER yang juga Finance (duty perpajakan
+// tax:read). Dipakai untuk tutup buku dan finalisasi rekonsiliasi bank.
+export async function requireFinanceManager(): Promise<FinanceGuardResult> {
+  const result = await resolveActiveUserWithRole();
+  if (!result.authorized) return result;
+  if (result.kode_role === MANAGER_APPROVER_ROLE && (await isFinanceUser(result))) {
+    return result;
+  }
+  return forbidden("Aktivitas ini hanya untuk Manager Finance.");
+}
+
 // Laporan pajak hanya untuk Finance (Finance Staff dan Manager Finance).
 export async function requireTaxReportAccess(): Promise<FinanceGuardResult> {
   const result = await resolveActiveUserWithRole();

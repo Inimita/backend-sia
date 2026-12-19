@@ -9,6 +9,8 @@ export const SIKLUS_JURNAL = [
   "pengeluaran",
   "produksi",
   "penggajian",
+  // Jurnal penutup & penyesuaian milik fungsi akuntansi pusat (migrasi 033).
+  "akuntansi",
 ] as const;
 
 export type SiklusJurnal = (typeof SIKLUS_JURNAL)[number];

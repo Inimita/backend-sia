@@ -15,7 +15,7 @@ import type {
 
 export class AkuntansiError extends Error {
   constructor(
-    public status: 400 | 404 | 422,
+    public status: 400 | 404 | 409 | 422,
     message: string
   ) {
     super(message);
@@ -90,6 +90,28 @@ function sumLines(lines: JurnalDetailRow[]) {
     kredit += toCents(line.kredit);
   }
   return { debit, kredit };
+}
+
+// ── KUNCI PERIODE ─────────────────────────────────────────
+
+/** Tolak (409) jurnal yang tanggalnya jatuh pada periode yang sudah DITUTUP. */
+export async function assertPeriodOpen(tanggalJurnal: string) {
+  const [tahun, bulan] = tanggalJurnal.slice(0, 7).split("-").map(Number);
+  if (!Number.isInteger(tahun) || !Number.isInteger(bulan)) {
+    throw new AkuntansiError(422, "Tanggal jurnal wajib berformat YYYY-MM-DD");
+  }
+  let periode: Awaited<ReturnType<typeof repository.findPeriodeAkuntansi>> = null;
+  try {
+    periode = await repository.findPeriodeAkuntansi(tahun, bulan);
+  } catch (error) {
+    // Sebelum migrasi 033 tabel belum ada: anggap semua periode terbuka.
+    const code = (error as { code?: string } | null)?.code;
+    if (code === "42P01" || code === "PGRST205") return;
+    throw error;
+  }
+  if (periode?.status === "DITUTUP") {
+    throw new AkuntansiError(409, `Periode akuntansi ${tanggalJurnal.slice(0, 7)} sudah ditutup`);
+  }
 }
 
 // ── AKUN ───────────────────────────────────────────────────
@@ -213,6 +235,8 @@ export async function createJurnal(
     throw new AkuntansiError(422, `Akun pada baris ${missing + 1} tidak ditemukan`);
   }
 
+  await assertPeriodOpen(input.tanggal_jurnal);
+
   const jurnalId = await repository.createJurnalAtomic({
     siklus,
     tanggal_jurnal: input.tanggal_jurnal,
@@ -238,6 +262,8 @@ export async function postJurnal(
   if (jurnal.status !== "Draft") {
     throw new AkuntansiError(422, "Hanya jurnal Draft yang dapat diposting");
   }
+
+  if (jurnal.tanggal_jurnal) await assertPeriodOpen(String(jurnal.tanggal_jurnal));
 
   // Validasi final + insert buku besar + ubah status terjadi dalam satu transaksi DB.
   await repository.postJurnalAtomic({ jurnal_id: id, siklus, actor_id: actorId });
@@ -348,6 +374,8 @@ export async function updateOwnFinanceJournal(
   }
 
   const input = financeJournalUpdateSchema.parse(rawInput);
+  if (jurnal.tanggal_jurnal) await assertPeriodOpen(String(jurnal.tanggal_jurnal));
+  await assertPeriodOpen(input.tanggal_jurnal);
   let totalDebit = ZERO;
   let totalKredit = ZERO;
   const details = input.details.map((line, index) => {
@@ -635,3 +663,4 @@ export {
   getFinancialStatements,
   LaporanKeuanganError,
 } from "./laporan-keuangan.service";
+export { closeAccountingPeriod, listAccountingPeriods } from "./periode-akuntansi.service";
