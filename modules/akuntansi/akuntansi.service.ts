@@ -628,3 +628,10 @@ function cekKesesuaian(
     },
   ];
 }
+
+// ── LAPORAN KEUANGAN ──────────────────────────────────────
+
+export {
+  getFinancialStatements,
+  LaporanKeuanganError,
+} from "./laporan-keuangan.service";
